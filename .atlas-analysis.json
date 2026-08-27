@@ -1,0 +1,163 @@
+{
+  "projectType": "saas",
+  "projectName": "PSC ERP",
+  "projectDescription": "A full-stack Enterprise Resource Planning system for Peshawar Services Club, providing a NestJS REST API backend with role-based access control and a React admin portal for managing members, facility bookings (rooms, halls, lawns, photoshoots), payments, sports, affiliated clubs, and club content.",
+  "theme": "maple",
+  "primaryColor": "#1E3A5F",
+  "lightColor": "#3B6EA5",
+  "darkColor": "#0F2540",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "deployment"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/data-model",
+              "architecture/permissions"
+            ]
+          },
+          {
+            "group": "Admin Portal",
+            "pages": [
+              "admin-portal/overview",
+              "admin-portal/authentication",
+              "admin-portal/members",
+              "admin-portal/bookings",
+              "admin-portal/accounts",
+              "admin-portal/content"
+            ]
+          },
+          {
+            "group": "Integrations",
+            "pages": [
+              "integrations/kuickpay",
+              "integrations/firebase",
+              "integrations/cloudinary",
+              "integrations/realtime"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Authentication",
+            "pages": [
+              "api/auth/admin-auth",
+              "api/auth/member-auth"
+            ]
+          },
+          {
+            "group": "Members & Admins",
+            "pages": [
+              "api/members",
+              "api/admins"
+            ]
+          },
+          {
+            "group": "Facilities",
+            "pages": [
+              "api/facilities/rooms",
+              "api/facilities/halls",
+              "api/facilities/lawns",
+              "api/facilities/photoshoot",
+              "api/facilities/sports"
+            ]
+          },
+          {
+            "group": "Bookings & Payments",
+            "pages": [
+              "api/bookings",
+              "api/payments",
+              "api/affiliated-clubs"
+            ]
+          },
+          {
+            "group": "Operations",
+            "pages": [
+              "api/dashboard",
+              "api/notifications",
+              "api/reports",
+              "api/feedback",
+              "api/content"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Role-based access control with SUPER_ADMIN and ADMIN roles; granular per-module CRUD permissions",
+    "Facility booking management for rooms, halls, lawns, and photoshoot studios with multi-slot support",
+    "JWT cookie-based authentication for the web portal; bearer token support for mobile clients",
+    "KuickPay payment gateway integration with bill-inquiry and bill-payment webhooks",
+    "Firebase Cloud Messaging push notifications delivered to club members",
+    "Cloudinary image hosting for facility photos and affiliated club assets",
+    "Socket.IO real-time gateway for live payment status updates and admin activity notifications",
+    "Affiliated club management with member request workflows and room booking on behalf of clubs",
+    "Accounts module: monthly bill upload/download (PDF), payment voucher lifecycle management",
+    "Reporting suite: daily/monthly room checkouts, sales reports, hall and photoshoot reports",
+    "Messing (dining) module with hierarchical category → sub-category → item management",
+    "Member feedback system with admin remarks, status tracking, and categorisation",
+    "Sync API for external local systems to pull and confirm booking data",
+    "Automated scheduler (cron) for voucher expiry cleanup and recurring tasks"
+  ],
+  "publicApiSurface": [
+    "POST /api/auth/login/admin",
+    "POST /api/auth/login/member",
+    "POST /api/auth/sendOTP/member",
+    "GET  /api/auth/user-who",
+    "POST /api/auth/refresh-tokens",
+    "POST /api/auth/logout",
+    "POST /api/auth/create/admin",
+    "PATCH /api/auth/update/admin",
+    "DELETE /api/auth/remove/admin",
+    "GET  /api/auth/admins",
+    "GET  /api/auth/reservations",
+    "POST /api/member/create/member",
+    "PATCH /api/member/update/member",
+    "DELETE /api/member/remove/member",
+    "GET  /api/member/get/members",
+    "GET  /api/member/get/member",
+    "POST /api/booking/create/booking",
+    "PATCH /api/booking/update/booking",
+    "GET  /api/booking/get/bookings/all",
+    "GET  /api/booking/get/bookings/cancelled",
+    "GET  /api/booking/get/bookings/closed",
+    "POST /api/booking/close/booking",
+    "POST /api/booking/cancelReqBooking",
+    "PATCH /api/booking/updateCancellationReq",
+    "GET  /api/booking/member/bookings",
+    "GET  /api/booking/voucher",
+    "POST /api/payment/generate/invoice/room",
+    "POST /api/payment/generate/invoice/hall",
+    "POST /api/payment/generate/invoice/lawn",
+    "POST /api/payment/generate/invoice/photoshoot",
+    "POST /api/payment/kuickpay/bill-inquiry",
+    "POST /api/payment/kuickpay/bill-payment",
+    "GET  /api/dashboard/stats",
+    "GET  /api/accounts/bills",
+    "POST /api/accounts/upload-bills",
+    "GET  /api/reports/rooms/sales",
+    "GET  /api/reports/halls/sales",
+    "GET  /api/reports/photoshoot/sales",
+    "GET  /api/affiliation/clubs",
+    "POST /api/affiliation/booking",
+    "POST /api/notification/send-msg",
+    "GET  /api/feedback",
+    "GET  /api/activity-notifications",
+    "WebSocket namespace: /realtime (events: subscribe_payment, payment_status, activity_notification)"
+  ]
+}

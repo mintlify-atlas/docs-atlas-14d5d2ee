@@ -1,0 +1,448 @@
+---
+title: "Reports API — Rooms, Halls & Photoshoot Analytics"
+sidebarTitle: "Reports"
+description: "Generate operational reports for room checkouts, hall bookings, photoshoot sessions, sales, cancellations, and monthly billing summaries."
+---
+
+The Reports API exposes read-only endpoints that aggregate historical booking data into structured report formats used by the admin portal's print views and analytics dashboards. Reports are divided into three sections — Rooms, Halls & Lawns, and Photoshoots — each guarded by its own module permission. All date parameters are parsed in Pakistan Standard Time (PKT, UTC+5).
+
+<Note>
+  Reports are read-only (`GET`). No module-level write permission is required; only the `read` permission for the respective reports module.
+</Note>
+
+---
+
+<Tabs>
+  <Tab title="Room Reports">
+
+    Room report endpoints are mounted under `/api/reports/rooms` and require the **Room Reports** module read permission.
+
+    ### Daily Checkout Report
+
+    Returns a daily-checkout summary for a specific date: each checked-out room booking with line-item charges, the voucher number, plus opening balance and accumulative total.
+
+    ```http
+    GET /api/reports/rooms/daily-checkout?date=2024-06-15
+    Client-Type: web
+    ```
+
+    <ParamField query="date" type="string">
+      Target date in `YYYY-MM-DD` format. Defaults to today when omitted.
+    </ParamField>
+
+    **Response shape (`RoomDailyCheckoutDto`):**
+
+    <ResponseField name="openingBalance" type="number">
+      Carry-forward balance from the previous period.
+    </ResponseField>
+    <ResponseField name="entries" type="array">
+      <Expandable title="Entry fields">
+        <ResponseField name="roomNumber" type="string">Room identifier.</ResponseField>
+        <ResponseField name="guestName" type="string">Occupant name.</ResponseField>
+        <ResponseField name="from" type="string">Check-in date.</ResponseField>
+        <ResponseField name="to" type="string">Check-out date.</ResponseField>
+        <ResponseField name="days" type="number">Total nights stayed.</ResponseField>
+        <ResponseField name="rent" type="number">Base room rent.</ResponseField>
+        <ResponseField name="mattress" type="number">Extra mattress charge.</ResponseField>
+        <ResponseField name="gst" type="number">GST component.</ResponseField>
+        <ResponseField name="food" type="number">Food charges.</ResponseField>
+        <ResponseField name="serviceCharge" type="number">Service charge.</ResponseField>
+        <ResponseField name="laundry" type="number">Laundry charges.</ResponseField>
+        <ResponseField name="total" type="number">Sum of all charges for this booking.</ResponseField>
+        <ResponseField name="voucherNumber" type="string">Associated payment voucher number.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="accumulativeTotal" type="number">
+      Running total including opening balance and all entry totals.
+    </ResponseField>
+
+    ---
+
+    ### Monthly Checkout Grid
+
+    Returns a grid showing which rooms were occupied on each day of the requested month range. Each room has a `days` map keyed by day-of-month with the occupant name (or an empty string for vacant days).
+
+    ```http
+    GET /api/reports/rooms/monthly-checkout?fromDate=2024-06-01&toDate=2024-06-30
+    Client-Type: web
+    ```
+
+    <ParamField query="fromDate" type="string">
+      Start of the period (`YYYY-MM-DD`).
+    </ParamField>
+    <ParamField query="toDate" type="string">
+      End of the period (`YYYY-MM-DD`).
+    </ParamField>
+
+    **Response shape (`RoomMonthlyCheckoutDto`):**
+
+    <ResponseField name="rooms" type="array">
+      Array of room objects, each with `roomNumber` (string), `days` (object keyed by day number → occupant name or `""`), and `total` (number of occupied days).
+    </ResponseField>
+    <ResponseField name="dailyTotals" type="object">
+      Object keyed by day-of-month (e.g. `"1"`, `"2"`) with a count of occupied rooms for that day.
+    </ResponseField>
+
+    ---
+
+    ### Sales Report
+
+    Summarises daily revenue from room bookings over a date range, including food, GST, service charges, number of bills, and totals.
+
+    ```http
+    GET /api/reports/rooms/sales?fromDate=2024-06-01&toDate=2024-06-30
+    Client-Type: web
+    ```
+
+    <ParamField query="fromDate" type="string">Start date (`YYYY-MM-DD`).</ParamField>
+    <ParamField query="toDate" type="string">End date (`YYYY-MM-DD`).</ParamField>
+
+    **Response shape (`RoomSalesReportDto`):**
+
+    <ResponseField name="entries" type="array">
+      Per-day entries with `date`, `food`, `gst`, `serviceCharge`, `numberOfBills`, and `total`.
+    </ResponseField>
+    <ResponseField name="totals" type="object">
+      Aggregate of all `entries` columns (`food`, `gst`, `serviceCharge`, `numberOfBills`, `total`).
+    </ResponseField>
+
+    ---
+
+    ### Cancellation Report
+
+    Shows cancellation rates per room type and room number for the specified period, including total days in the period, days cancelled, and a cancellation percentage.
+
+    ```http
+    GET /api/reports/rooms/cancellations?fromDate=2024-06-01&toDate=2024-06-30
+    Client-Type: web
+    ```
+
+    <ParamField query="fromDate" type="string">Start date (`YYYY-MM-DD`).</ParamField>
+    <ParamField query="toDate" type="string">End date (`YYYY-MM-DD`).</ParamField>
+
+    **Response shape (`RoomCancellationReportDto`):**
+
+    <ResponseField name="entries" type="array">
+      Array of objects with `roomType`, `roomNumber`, `daysInMonth`, `daysCanceled`, and `cancellationPercentage`.
+    </ResponseField>
+
+    ---
+
+    ### Monthly Bills Report
+
+    Provides a detailed billing summary with per-booking line items (rent, GST, food, food GST, service charge, mattress, mattress GST, laundry, advance payments, net totals) and a summary header breaking down bills by payer type.
+
+    ```http
+    GET /api/reports/rooms/monthly-bills?fromDate=2024-06-01&toDate=2024-06-30
+    Client-Type: web
+    ```
+
+    <ParamField query="fromDate" type="string">Start date (`YYYY-MM-DD`).</ParamField>
+    <ParamField query="toDate" type="string">End date (`YYYY-MM-DD`).</ParamField>
+
+    **Response shape (`RoomMonthlyBillsDto`):**
+
+    <ResponseField name="summary" type="object">
+      Counts of bills by payer type: `member`, `guest`, `forces`, `affClub`.
+    </ResponseField>
+    <ResponseField name="entries" type="array">
+      <Expandable title="Entry fields">
+        <ResponseField name="sNo" type="number">Serial number.</ResponseField>
+        <ResponseField name="memberNumber" type="string">Member's `Membership_No`.</ResponseField>
+        <ResponseField name="guestName" type="string">Guest name if applicable.</ResponseField>
+        <ResponseField name="roomNumber" type="string">Room identifier.</ResponseField>
+        <ResponseField name="from" type="string">Check-in date.</ResponseField>
+        <ResponseField name="to" type="string">Check-out date.</ResponseField>
+        <ResponseField name="rent" type="number">Base room rent.</ResponseField>
+        <ResponseField name="gst" type="number">Room GST.</ResponseField>
+        <ResponseField name="food" type="number">Food charges.</ResponseField>
+        <ResponseField name="foodGst" type="number">GST on food.</ResponseField>
+        <ResponseField name="serviceCharge" type="number">Service charge.</ResponseField>
+        <ResponseField name="mattress" type="number">Mattress charge.</ResponseField>
+        <ResponseField name="mattressGst" type="number">GST on mattress.</ResponseField>
+        <ResponseField name="laundry" type="number">Laundry charges.</ResponseField>
+        <ResponseField name="total" type="number">Gross total before advance deduction.</ResponseField>
+        <ResponseField name="advance" type="number">Advance payment already made.</ResponseField>
+        <ResponseField name="netTotal" type="number">Net amount due after advance.</ResponseField>
+      </Expandable>
+    </ResponseField>
+
+    ---
+
+    ### Room Bookings Report
+
+    Returns a flat list of room booking records matching the supplied filters. This is the most flexible room report and supports filtering by booking status, payment status, date range, room type, specific room, and staff/member identifiers.
+
+    ```http
+    GET /api/reports/rooms/bookings?fromDate=2024-06-01&toDate=2024-06-30&paymentStatus=UNPAID
+    Client-Type: web
+    ```
+
+    <ParamField query="bookingStatus" type="string">
+      Filter by booking status string (as stored in `RoomBooking.status`).
+    </ParamField>
+    <ParamField query="paymentStatus" type="string">
+      Filter by `PaymentStatus`: `UNPAID`, `HALF_PAID`, `PAID`, `TO_BILL`, `ADVANCE_PAYMENT`.
+    </ParamField>
+    <ParamField query="fromDate" type="string">
+      Start of check-in date range (`YYYY-MM-DD`).
+    </ParamField>
+    <ParamField query="toDate" type="string">
+      End of check-in date range (`YYYY-MM-DD`).
+    </ParamField>
+    <ParamField query="roomType" type="string">
+      Filter by room type name.
+    </ParamField>
+    <ParamField query="roomId" type="string">
+      Filter by specific room ID.
+    </ParamField>
+    <ParamField query="bookedBy" type="string">
+      Filter by the admin username who created the booking.
+    </ParamField>
+    <ParamField query="memberNumber" type="string">
+      Filter by the member's `Membership_No`.
+    </ParamField>
+    <ParamField query="canceledBy" type="string">
+      Filter by the admin who cancelled the booking.
+    </ParamField>
+    <ParamField query="bookedFor" type="string">
+      Filter by the intended occupant (guest name or member).
+    </ParamField>
+
+    **Response shape (array of `RoomBookingReportDto`):**
+
+    <ResponseField name="id" type="number">Booking ID.</ResponseField>
+    <ResponseField name="memberName" type="string">Full name of the booking member.</ResponseField>
+    <ResponseField name="memberNumber" type="string">Membership number.</ResponseField>
+    <ResponseField name="roomNumber" type="string">Room identifier.</ResponseField>
+    <ResponseField name="roomType" type="string">Room type name.</ResponseField>
+    <ResponseField name="checkIn" type="string">Check-in date.</ResponseField>
+    <ResponseField name="checkOut" type="string">Check-out date.</ResponseField>
+    <ResponseField name="days" type="number">Number of nights.</ResponseField>
+    <ResponseField name="rent" type="number">Base rent.</ResponseField>
+    <ResponseField name="gst" type="number">GST.</ResponseField>
+    <ResponseField name="food" type="number">Food charges.</ResponseField>
+    <ResponseField name="serviceCharge" type="number">Service charge.</ResponseField>
+    <ResponseField name="mattress" type="number">Mattress charge.</ResponseField>
+    <ResponseField name="laundry" type="number">Laundry charges.</ResponseField>
+    <ResponseField name="total" type="number">Grand total.</ResponseField>
+    <ResponseField name="paymentStatus" type="string">`PaymentStatus` value.</ResponseField>
+    <ResponseField name="bookingStatus" type="string">Current booking status.</ResponseField>
+    <ResponseField name="bookedBy" type="string">Admin who created the booking.</ResponseField>
+
+  </Tab>
+
+  <Tab title="Hall Reports">
+
+    Hall report endpoints are mounted under `/api/reports/halls` and require the **Hall Reports** module read permission. These endpoints cover both Hall and Lawn venues (`venueType` filter distinguishes them).
+
+    ### Monthly Hall Grid
+
+    Returns a calendar grid showing which halls and lawns were booked on each day of the period, along with the time slot. Both halls and lawns appear in the same response.
+
+    ```http
+    GET /api/reports/halls/monthly?fromDate=2024-06-01&toDate=2024-06-30
+    Client-Type: web
+    ```
+
+    <ParamField query="fromDate" type="string" required>
+      Start of the period (`YYYY-MM-DD`).
+    </ParamField>
+    <ParamField query="toDate" type="string" required>
+      End of the period (`YYYY-MM-DD`).
+    </ParamField>
+
+    **Response shape (`HallMonthlyGridDto`):**
+
+    <ResponseField name="venues" type="array">
+      Array of venue objects. Each has `name` (string), `type` (string: `HALL` or `LAWN`), `days` (object keyed by day-of-month → time slot label or `""`), and `total` (number of booked days).
+    </ResponseField>
+    <ResponseField name="dailyTotals" type="object">
+      Object keyed by day-of-month with a count of venues booked that day.
+    </ResponseField>
+
+    ---
+
+    ### Daily Hall Checkout Report
+
+    Returns the checkout summary for halls and lawns on a specific date, including individual booking line items and an accumulative total.
+
+    ```http
+    GET /api/reports/halls/daily-checkout?date=2024-06-15
+    Client-Type: web
+    ```
+
+    <ParamField query="date" type="string" required>
+      Target date (`YYYY-MM-DD`).
+    </ParamField>
+
+    **Response shape (`HallDailyCheckoutDto`):**
+
+    <ResponseField name="openingBalance" type="number">Carry-forward balance.</ResponseField>
+    <ResponseField name="entries" type="array">
+      <Expandable title="Entry fields">
+        <ResponseField name="hallName" type="string">Venue name.</ResponseField>
+        <ResponseField name="contactPersonName" type="string">Contact person for the booking.</ResponseField>
+        <ResponseField name="from" type="string">Booking start date/time.</ResponseField>
+        <ResponseField name="to" type="string">Booking end date/time.</ResponseField>
+        <ResponseField name="days" type="number">Duration in days.</ResponseField>
+        <ResponseField name="rent" type="number">Base rent.</ResponseField>
+        <ResponseField name="serviceCharge" type="number">Service charge.</ResponseField>
+        <ResponseField name="gst" type="number">GST.</ResponseField>
+        <ResponseField name="food" type="number">Food charges.</ResponseField>
+        <ResponseField name="total" type="number">Booking total.</ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="accumulativeTotal" type="number">Running total.</ResponseField>
+
+    ---
+
+    ### Hall Bookings Report
+
+    The most detailed hall report — returns all hall and lawn bookings matching the supplied filter criteria.
+
+    ```http
+    GET /api/reports/halls/bookings?fromDate=2024-06-01&toDate=2024-06-30&venueType=HALL
+    Client-Type: web
+    ```
+
+    <ParamField query="venueType" type="string">
+      Filter by venue type: `HALL` or `LAWN`.
+    </ParamField>
+    <ParamField query="venueId" type="string">
+      Filter by specific venue ID.
+    </ParamField>
+    <ParamField query="eventType" type="string">
+      Filter by event type (e.g. `WEDDING`, `CONFERENCE`).
+    </ParamField>
+    <ParamField query="timeSlot" type="string">
+      Filter by time slot label.
+    </ParamField>
+    <ParamField query="bookingStatus" type="string">
+      Filter by booking status string.
+    </ParamField>
+    <ParamField query="paymentStatus" type="string">
+      Filter by `PaymentStatus`: `UNPAID`, `HALF_PAID`, `PAID`, `TO_BILL`, `ADVANCE_PAYMENT`.
+    </ParamField>
+    <ParamField query="fromDate" type="string">
+      Start of booking date range (`YYYY-MM-DD`).
+    </ParamField>
+    <ParamField query="toDate" type="string">
+      End of booking date range (`YYYY-MM-DD`).
+    </ParamField>
+    <ParamField query="bookedBy" type="string">
+      Filter by admin who created the booking.
+    </ParamField>
+    <ParamField query="memberNumber" type="string">
+      Filter by the member's `Membership_No`.
+    </ParamField>
+    <ParamField query="canceledBy" type="string">
+      Filter by the admin who cancelled the booking.
+    </ParamField>
+    <ParamField query="bookedFor" type="string">
+      Filter by the intended event host.
+    </ParamField>
+
+    **Response shape (array of `HallBookingReportDto`):**
+
+    <ResponseField name="id" type="number">Booking ID.</ResponseField>
+    <ResponseField name="venueName" type="string">Name of the hall or lawn.</ResponseField>
+    <ResponseField name="venueType" type="string">`HALL` or `LAWN`.</ResponseField>
+    <ResponseField name="memberName" type="string">Booking member's name.</ResponseField>
+    <ResponseField name="memberNumber" type="string">Membership number.</ResponseField>
+    <ResponseField name="eventDate" type="string">Date of the event.</ResponseField>
+    <ResponseField name="eventType" type="string">Event type label.</ResponseField>
+    <ResponseField name="timeSlot" type="string">Booked time slot.</ResponseField>
+    <ResponseField name="rent" type="number">Base rent.</ResponseField>
+    <ResponseField name="serviceCharge" type="number">Service charge.</ResponseField>
+    <ResponseField name="gst" type="number">GST.</ResponseField>
+    <ResponseField name="food" type="number">Food charges.</ResponseField>
+    <ResponseField name="total" type="number">Grand total.</ResponseField>
+    <ResponseField name="paymentStatus" type="string">`PaymentStatus` value.</ResponseField>
+    <ResponseField name="bookingStatus" type="string">Current booking status.</ResponseField>
+    <ResponseField name="bookedBy" type="string">Admin who created the booking.</ResponseField>
+
+  </Tab>
+
+  <Tab title="Photoshoot Reports">
+
+    Photoshoot report endpoints are mounted under `/api/reports/photoshoot` and require the **Photoshoot Reports** module read permission.
+
+    ### Photoshoot Bookings Report
+
+    Returns a filtered list of photoshoot bookings. This is currently the only photoshoot report endpoint; occupancy is not calculated as photoshoot slots are hourly rather than daily.
+
+    ```http
+    GET /api/reports/photoshoot/bookings?fromDate=2024-06-01&toDate=2024-06-30
+    Client-Type: web
+    ```
+
+    <ParamField query="fromDate" type="string">
+      Start of booking date range (`YYYY-MM-DD`).
+    </ParamField>
+    <ParamField query="toDate" type="string">
+      End of booking date range (`YYYY-MM-DD`).
+    </ParamField>
+    <ParamField query="bookedBy" type="string">
+      Filter by the admin username who created the booking.
+    </ParamField>
+    <ParamField query="memberNumber" type="string">
+      Filter by the member's `Membership_No`.
+    </ParamField>
+    <ParamField query="canceledBy" type="string">
+      Filter by the admin who cancelled the booking.
+    </ParamField>
+    <ParamField query="bookedFor" type="string">
+      Filter by the intended photoshoot subject or event.
+    </ParamField>
+
+    All parameters are optional; omitting all returns every photoshoot booking.
+
+  </Tab>
+</Tabs>
+
+---
+
+## Code Examples
+
+<CodeGroup>
+```typescript TypeScript — Room Daily Checkout
+const res = await fetch(
+  'https://admin.peshawarservicesclub.com/api/reports/rooms/daily-checkout?date=2024-06-15',
+  {
+    credentials: 'include',
+    headers: { 'Client-Type': 'web' },
+  }
+);
+const report = await res.json();
+console.log(report.entries, report.accumulativeTotal);
+```
+
+```typescript TypeScript — Hall Bookings
+const params = new URLSearchParams({
+  fromDate: '2024-06-01',
+  toDate:   '2024-06-30',
+  venueType: 'HALL',
+  paymentStatus: 'UNPAID',
+});
+const res = await fetch(
+  `https://admin.peshawarservicesclub.com/api/reports/halls/bookings?${params}`,
+  {
+    credentials: 'include',
+    headers: { 'Client-Type': 'web' },
+  }
+);
+const bookings = await res.json();
+```
+
+```typescript TypeScript — Photoshoot Bookings
+const res = await fetch(
+  'https://admin.peshawarservicesclub.com/api/reports/photoshoot/bookings?fromDate=2024-06-01&toDate=2024-06-30',
+  {
+    credentials: 'include',
+    headers: { 'Client-Type': 'web' },
+  }
+);
+const shoots = await res.json();
+```
+</CodeGroup>

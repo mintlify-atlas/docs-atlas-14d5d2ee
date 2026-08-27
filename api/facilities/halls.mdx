@@ -1,0 +1,312 @@
+---
+title: "Hall Management API — PSC ERP Facility Endpoints"
+sidebarTitle: "Halls"
+description: "Create and manage banquet halls with capacity, tiered pricing, exclusive flags, out-of-order periods, admin reservations, and time-slot–based date status queries."
+---
+
+The Halls module manages PSC's banquet and event hall inventory. Each hall record carries its own capacity, per-event pricing tiers (members, guests, corporate), an optional exclusive flag for premium events, image galleries, and out-of-order scheduling. The `BookingOpt` enum controls which time slot a hall is reserved or booked for on any given date.
+
+<Info>
+  All mutating endpoints (create, update, delete, reserve) require the `Halls` module permission with the corresponding action. Read-only and calendar endpoints require only a valid JWT.
+</Info>
+
+---
+
+## BookingOpt Enum
+
+Halls and lawns use a shared `BookingOpt` enum that defines the named time slots available for event bookings:
+
+| Value | Typical Usage |
+|---|---|
+| `MORNING` | Morning event slot |
+| `EVENING` | Evening event slot |
+| `NIGHT` | Night / dinner event slot |
+| `DAY` | Full-day event booking |
+
+---
+
+## Get All Halls
+
+Returns every hall record including pricing, images, and current status. Requires any valid JWT.
+
+```
+GET /api/hall/get/halls
+```
+
+<ResponseField name="id" type="number">Hall record ID.</ResponseField>
+<ResponseField name="name" type="string">Hall display name.</ResponseField>
+<ResponseField name="description" type="string">Optional descriptive text.</ResponseField>
+<ResponseField name="capacity" type="number">Maximum guest capacity.</ResponseField>
+<ResponseField name="chargesMembers" type="string">Member event rate (decimal string).</ResponseField>
+<ResponseField name="chargesGuests" type="string">Guest event rate (decimal string).</ResponseField>
+<ResponseField name="chargesCorporate" type="string">Corporate event rate (decimal string).</ResponseField>
+<ResponseField name="order" type="number">Display order in listing UIs.</ResponseField>
+<ResponseField name="isActive" type="boolean">Whether the hall is open for bookings.</ResponseField>
+<ResponseField name="isExclusive" type="boolean">Marks the hall as an exclusive/premium venue.</ResponseField>
+<ResponseField name="isOutOfService" type="boolean">Whether the hall is currently out of service.</ResponseField>
+<ResponseField name="images" type="string[]">JSON array of image URLs.</ResponseField>
+<ResponseField name="outOfOrders" type="OutOfOrderPeriod[]">List of scheduled out-of-order periods.</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/hall/get/halls \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Get Available Halls
+
+Returns only halls that are currently active and not reserved or booked. Requires any valid JWT.
+
+```
+GET /api/hall/get/halls/available
+```
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/hall/get/halls/available \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Create Hall
+
+<Note>
+  Requires `Halls` module permission with `create` action.
+</Note>
+
+Accepts `multipart/form-data`. Up to 5 images can be supplied in the `files` field.
+
+```
+POST /api/hall/create/hall
+```
+
+<ParamField body="name" type="string" required>
+  Hall display name (e.g. `"Grand Ballroom"`).
+</ParamField>
+
+<ParamField body="capacity" type="string" required>
+  Integer capacity as a string (e.g. `"500"`).
+</ParamField>
+
+<ParamField body="chargesMembers" type="string" required>
+  Member event charge — non-negative decimal string.
+</ParamField>
+
+<ParamField body="chargesGuests" type="string" required>
+  Guest event charge — non-negative decimal string.
+</ParamField>
+
+<ParamField body="chargesCorporate" type="string">
+  Corporate event charge — non-negative decimal string.
+</ParamField>
+
+<ParamField body="order" type="number" required>
+  Integer display order for the admin portal listing.
+</ParamField>
+
+<ParamField body="isActive" type="boolean | string" required>
+  Whether the hall accepts bookings. Pass `true`/`false` or `"true"`/`"false"`.
+</ParamField>
+
+<ParamField body="isExclusive" type="boolean | string">
+  Mark as an exclusive venue. Defaults to `false`.
+</ParamField>
+
+<ParamField body="isOutOfService" type="boolean | string">
+  Mark as currently out of service.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Optional description displayed to users.
+</ParamField>
+
+<ParamField body="outOfOrders" type="OutOfOrderPeriod[]">
+  Initial out-of-order periods. Each requires `reason` (string), `startDate` (ISO date), `endDate` (ISO date).
+</ParamField>
+
+<ParamField body="existingimgs" type="string[]">
+  Array of existing image URLs to retain (for updates).
+</ParamField>
+
+<ParamField body="files" type="file[]">
+  Up to 5 image files (`multipart/form-data` field: `files`).
+</ParamField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/hall/create/hall \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "name=Grand Ballroom" \
+  -F "capacity=500" \
+  -F "chargesMembers=150000.00" \
+  -F "chargesGuests=200000.00" \
+  -F "chargesCorporate=250000.00" \
+  -F "order=1" \
+  -F "isActive=true" \
+  -F "isExclusive=false" \
+  -F "files=@/path/to/hall.jpg"
+```
+
+---
+
+## Update Hall
+
+<Note>
+  Requires `Halls` module permission with `update` action.
+</Note>
+
+Accepts `multipart/form-data`. Include `id` in the body to identify which hall to update. Pass `existingimgs` to retain previously uploaded photos.
+
+```
+PATCH /api/hall/update/hall
+```
+
+<ParamField body="id" type="string" required>
+  ID of the hall to update.
+</ParamField>
+
+All other fields from [Create Hall](#create-hall) are accepted and optional on update.
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/hall/update/hall \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "id=1" \
+  -F "chargesMembers=175000.00" \
+  -F "isActive=true" \
+  -F "existingimgs=https://cdn.psc.com/halls/ballroom1.jpg"
+```
+
+---
+
+## Delete Hall
+
+<Note>
+  Requires `Halls` module permission with `delete` action.
+</Note>
+
+```
+DELETE /api/hall/delete/hall?hallId={hallId}
+```
+
+<ParamField query="hallId" type="string" required>
+  Numeric ID of the hall to delete.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/hall/delete/hall?hallId=2" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Reserve / Unreserve Halls
+
+<Note>
+  Requires `Halls` module permission with `update` action.
+</Note>
+
+Bulk-reserves or releases one or more halls for an administrative purpose over a date range. A `timeSlot` from the `BookingOpt` enum must be provided to specify which event slot is being blocked.
+
+```
+PATCH /api/hall/reserve/halls
+```
+
+<ParamField body="hallIds" type="string[]" required>
+  Array of hall IDs to reserve or release.
+</ParamField>
+
+<ParamField body="reserve" type="boolean" required>
+  `true` to reserve, `false` to release.
+</ParamField>
+
+<ParamField body="timeSlot" type="string" required>
+  Time slot to reserve: `MORNING`, `EVENING`, `NIGHT`, or `DAY`.
+</ParamField>
+
+<ParamField body="reserveFrom" type="string">
+  Start date in `YYYY-MM-DD` format.
+</ParamField>
+
+<ParamField body="reserveTo" type="string">
+  End date in `YYYY-MM-DD` format.
+</ParamField>
+
+<ParamField body="remarks" type="string">
+  Optional internal notes about the reservation.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/hall/reserve/halls \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "hallIds": ["1", "2"],
+    "reserve": true,
+    "timeSlot": "EVENING",
+    "reserveFrom": "2025-05-10",
+    "reserveTo": "2025-05-12",
+    "remarks": "Annual general meeting"
+  }'
+```
+
+---
+
+## Hall Date Statuses
+
+Returns the booking/reservation status of halls for each date in the given range. Used to render availability calendars. Pass a comma-separated `hallIds` list to restrict the response.
+
+```
+GET /api/hall/date-statuses?from={from}&to={to}&hallIds={ids}
+```
+
+<ParamField query="from" type="string" required>
+  Range start date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="to" type="string" required>
+  Range end date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="hallIds" type="string">
+  Comma-separated hall IDs (e.g. `"1,2"`). Omit to include all halls.
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/hall/date-statuses?from=2025-05-01&to=2025-05-31&hallIds=1,2" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Hall Logs
+
+Returns the event log (bookings + reservations) for a specific hall between two dates.
+
+```
+GET /api/hall/logs?hallId={hallId}&from={from}&to={to}
+```
+
+<ParamField query="hallId" type="string" required>
+  Numeric ID of the hall.
+</ParamField>
+
+<ParamField query="from" type="string" required>
+  Start date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="to" type="string" required>
+  End date (`YYYY-MM-DD`).
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/hall/logs?hallId=1&from=2025-01-01&to=2025-03-31" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```

@@ -1,0 +1,292 @@
+---
+title: "Docker Compose Production Deployment for PSC ERP"
+sidebarTitle: "Deployment"
+description: "Deploy both the NestJS backend and React admin portal to production using Docker Compose, with automatic database migrations and persistent volume mounts."
+---
+
+PSC ERP ships with a `docker-compose.yml` at the repository root that orchestrates both the backend API and admin portal as separate containers. The backend container automatically runs `prisma migrate deploy` on every startup, so the database schema is always kept in sync with the codebase without any manual migration step. This guide covers everything from prerequisites to verifying a live deployment.
+
+<Note>
+  The backend container reads its secrets from `psc-backend/.env`, which is tracked in the repository. **Audit and replace all default values** in that file before building for production.
+</Note>
+
+## Prerequisites
+
+- Docker Engine 24+ and Docker Compose v2 (`docker compose` command, not `docker-compose`)
+- A running MySQL instance accessible from the Docker network (or a separate MySQL container added to the compose file)
+- The `psc-backend/.env` file populated with valid production values (see [Environment Variables](#environment-variables) below)
+- The Firebase service-account JSON file present at `psc-backend/src/config/notifications-psc-firebase-adminsdk-fbsvc-07ba64e18c.json`
+- Port `3000` and `5173` available on the host
+
+---
+
+## Deployment Steps
+
+<Steps>
+  <Step title="Clone the repository on the target server">
+    ```bash
+    git clone <repository-url> psc
+    cd psc
+    ```
+  </Step>
+
+  <Step title="Configure backend environment variables">
+    Edit `psc-backend/.env` with your production secrets before building. See the [Environment Variables](#environment-variables) section for the complete variable reference.
+
+    ```bash
+    nano psc-backend/.env
+    ```
+  </Step>
+
+  <Step title="Build and start all services">
+    From the repository root (where `docker-compose.yml` lives), run:
+
+    ```bash
+    docker compose up --build -d
+    ```
+
+    Docker builds both images from their respective `Dockerfile`s, then starts both containers in detached mode. The `--build` flag ensures fresh images are produced from the current source — omit it on subsequent restarts if the source hasn't changed.
+  </Step>
+
+  <Step title="Verify containers are running">
+    ```bash
+    docker compose ps
+    ```
+
+    Expected output:
+
+    ```
+    NAME                  IMAGE                      STATUS          PORTS
+    psc-backend-app       psc-psc-backend            Up (healthy)    0.0.0.0:3000->3000/tcp
+    psc-admin-portal      psc-admin-portal           Up              0.0.0.0:5173->5173/tcp
+    ```
+
+    The admin portal container starts **after** the backend container because of the `depends_on: backend` directive in the compose file.
+  </Step>
+
+  <Step title="Check backend logs for successful migration">
+    On container start, the backend entrypoint runs `npx prisma migrate deploy` before launching the NestJS application. Confirm it succeeded:
+
+    ```bash
+    docker compose logs backend --tail 50
+    ```
+
+    Look for lines similar to:
+
+    ```
+    Applying migration `20240101000000_init`
+    Database schema is up to date!
+    [Nest] LOG  Application is running on: http://0.0.0.0:3000
+    ```
+  </Step>
+
+  <Step title="Verify the deployed applications">
+    ```bash
+    # Backend API health check
+    curl -i https://admin.peshawarservicesclub.com/api/auth/user-who \
+      -H "Client-Type: web"
+    # → HTTP/1.1 401 Unauthorized  (expected without a session)
+
+    # Admin portal
+    # Open https://admin.peshawarservicesclub.com in your browser
+    ```
+  </Step>
+</Steps>
+
+---
+
+## docker-compose.yml Explained
+
+The full compose file at the repository root:
+
+```yaml
+services:
+  backend:
+    build:
+      context: ./psc-backend
+    container_name: psc-backend-app
+    restart: always
+    ports:
+      - "3000:3000"
+    volumes:
+      - notification_data:/app/data
+      - /psc/portal/data/bills:/psc/portal/data/bills
+    env_file:
+      - ./psc-backend/.env
+
+  admin-portal:
+    build:
+      context: ./admin-portal
+    container_name: psc-admin-portal
+    restart: always
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+
+volumes:
+  notification_data:
+```
+
+### Service: `backend`
+
+| Field | Value | Purpose |
+|---|---|---|
+| `build.context` | `./psc-backend` | Uses `psc-backend/Dockerfile` (multi-stage Node 20 build) |
+| `container_name` | `psc-backend-app` | Stable name for `docker exec` and log queries |
+| `restart` | `always` | Auto-restarts on crash or host reboot |
+| `ports` | `3000:3000` | Maps host port 3000 to the container's NestJS listener |
+| `env_file` | `./psc-backend/.env` | Injects all secrets as environment variables |
+
+### Service: `admin-portal`
+
+| Field | Value | Purpose |
+|---|---|---|
+| `build.context` | `./admin-portal` | Uses `admin-portal/Dockerfile` (static build served with `serve`) |
+| `container_name` | `psc-admin-portal` | Stable name for log queries |
+| `restart` | `always` | Auto-restarts on crash or host reboot |
+| `ports` | `5173:5173` | Exposes the static React build on host port 5173 |
+| `depends_on` | `backend` | Delays portal container start until backend container is created |
+
+---
+
+## Volume Mounts
+
+The backend container uses two volume mounts for data that must survive container restarts and redeployments.
+
+<Accordion title="notification_data — Named Docker volume">
+  ```yaml
+  - notification_data:/app/data
+  ```
+
+  A named Docker volume mounted at `/app/data` inside the container. This volume persists the notification queue and any real-time event data managed by the `RealtimeModule` and `NotificationModule`. Because it is a named volume, Docker manages its location on the host and it is preserved across `docker compose down` / `up` cycles (unless you run `docker compose down -v`).
+</Accordion>
+
+<Accordion title="/psc/portal/data/bills — Host bind mount">
+  ```yaml
+  - /psc/portal/data/bills:/psc/portal/data/bills
+  ```
+
+  A host-path bind mount that maps the server directory `/psc/portal/data/bills` directly into the container at the same path. The `AccountsModule` writes generated PDF bills here, and `main.ts` serves them as static files:
+
+  ```typescript
+  // psc-backend/src/main.ts
+  app.useStaticAssets(getBillsRoot(), {
+    prefix: '/bills/',
+  });
+  ```
+
+  Bills are accessible at `https://admin.peshawarservicesclub.com/bills/<filename>`. Using a host bind mount means bill files persist independently of the container lifecycle and can be backed up or inspected directly on the host filesystem.
+</Accordion>
+
+---
+
+## Environment Variables
+
+All backend environment variables are read from `psc-backend/.env`, which `docker-compose.yml` loads via `env_file`. There is no separate secrets management layer — every value must be present in that file before `docker compose up`.
+
+<Accordion title="Required environment variables">
+  ```bash
+  # ── Database ──────────────────────────────────────────────────────────────
+  DATABASE_URL="mysql://USER:PASSWORD@host:3306/psc_db"
+  # Full Prisma connection string. Must point to a MySQL 8 instance
+  # accessible from within the Docker network.
+
+  # ── App ───────────────────────────────────────────────────────────────────
+  PORT=3000
+  NODE_ENV=production
+
+  # ── JWT ───────────────────────────────────────────────────────────────────
+  JWT_ACCESS_SECRET=<long-random-string>
+  JWT_REFRESH_SECRET=<different-long-random-string>
+
+  # ── Cloudinary (member photo and content uploads) ─────────────────────────
+  CLOUD_NAME=<cloudinary-cloud-name>
+  CLOUDINARY_API_KEY=<cloudinary-api-key>
+  CLOUDINARY_API_SECRET=<cloudinary-api-secret>
+
+  # ── KuickPay (payment gateway) ────────────────────────────────────────────
+  KUICKPAY_USERNAME=<kuickpay-username>
+  KUICKPAY_PASSWORD=<kuickpay-password>
+  KUICKPAY_PREFIX=25430
+
+  # ── Nodemailer (transactional email) ──────────────────────────────────────
+  NODEMAILER_HOST=<smtp-host>
+  NODEMAILER_PORT=587
+  NODEMAILER_USER=<smtp-username>
+  NODEMAILER_PASS=<smtp-password>
+  ```
+</Accordion>
+
+<Warning>
+  `NODE_ENV=production` activates the `secure: true` flag on the Nodemailer transport (TLS). Ensure your SMTP host supports TLS on the configured port, or the mailer will refuse to connect.
+</Warning>
+
+---
+
+## CORS Configuration
+
+The backend enforces a strict CORS allowlist defined in `psc-backend/src/main.ts`. Only requests originating from the following origins are permitted:
+
+```typescript
+const allowed = [
+  'https://psc.up.railway.app',
+  'http://localhost:5173',
+  'https://193.203.169.122',
+  'http://193.203.169.122',
+  'http://193.203.169.122:8080',
+  'https://193.203.169.122:8080',
+  'https://admin.peshawarservicesclub.com',
+];
+```
+
+The allowed headers are `Content-Type`, `Authorization`, and `Client-Type`. Credentials (`withCredentials: true`) are required for the cookie-based auth flow.
+
+<Warning>
+  If you serve the admin portal from a new domain or IP address, you **must** add it to the `allowed` array in `main.ts` and rebuild the backend container. Requests from unlisted origins receive an HTTP 500 `Not allowed by CORS` error.
+</Warning>
+
+---
+
+## Backend Container Build Process
+
+The `psc-backend/Dockerfile` uses a multi-stage build to produce a lean production image:
+
+1. **Builder stage** — Installs all dependencies (`npm ci`), runs `npx prisma generate` to embed the Prisma client, and compiles TypeScript with `npm run build`.
+2. **Production stage** — Copies only the compiled `dist/`, production `node_modules`, and `prisma/` directory into a fresh Node 20 slim image. Development dependencies are excluded.
+3. **Container entrypoint** — On every container start, the CMD runs:
+
+```bash
+npx prisma generate && npx prisma migrate deploy && node dist/src/main.js
+```
+
+This means every deployment automatically applies any pending database migrations before the API accepts traffic. No manual migration step is needed after a `docker compose up --build`.
+
+---
+
+## Managing the Deployment
+
+<Accordion title="Common operational commands">
+  ```bash
+  # Tail live logs from both services
+  docker compose logs -f
+
+  # Tail backend logs only
+  docker compose logs backend -f
+
+  # Restart only the backend (e.g. after .env change)
+  docker compose restart backend
+
+  # Rebuild and redeploy after a code change
+  docker compose up --build -d
+
+  # Stop all services (preserves volumes)
+  docker compose down
+
+  # Stop all services AND delete named volumes (data loss!)
+  docker compose down -v
+
+  # Open a shell inside the running backend container
+  docker exec -it psc-backend-app sh
+  ```
+</Accordion>

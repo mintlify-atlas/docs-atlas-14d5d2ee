@@ -1,0 +1,287 @@
+---
+title: "Sports Activities API — PSC ERP Facility Endpoints"
+sidebarTitle: "Sports"
+description: "Create and manage sports activities with multi-tier charge schedules, weekly timing grids for gents and ladies, dress code rules, image galleries, and member subscription records."
+---
+
+The Sports module manages PSC's athletic and recreational activities. A `Sport` record captures its activity name, active status, display order, image gallery, rich-text rules (dress code, dos/don'ts), weekly timing schedules for gents and ladies, and a list of `SportCharge` pricing entries covering different billing cycles. Members can subscribe to sports — each subscription is tracked as a `SportSubscription` record.
+
+<Info>
+  Create, update, and delete operations on sports require the `Sports` module permission. The listing endpoint only requires a valid JWT.
+</Info>
+
+---
+
+## ChargeType Enum
+
+Each `SportCharge` attached to a sport uses a `chargeType` to define the billing cycle:
+
+| Value | Description |
+|---|---|
+| `PER_DAY` | Charged per individual day of activity |
+| `PER_MONTH` | Monthly flat subscription rate |
+| `PER_GAME` | Single-session / per-game charge |
+| `PER_HOUR` | Hourly use charge (e.g. court hire) |
+
+---
+
+## Timing JSON Format
+
+Both `timing` (gents) and `timingLadies` (ladies) fields store a weekly schedule as a JSON object. Each key is a lowercase day name; each value is a slot object with opening time, closing time, and a closure flag.
+
+```json title="Timing JSON Example"
+{
+  "monday":    { "open": "06:00 AM", "close": "10:00 PM", "isClosed": false },
+  "tuesday":   { "open": "06:00 AM", "close": "10:00 PM", "isClosed": false },
+  "wednesday": { "open": "06:00 AM", "close": "10:00 PM", "isClosed": false },
+  "thursday":  { "open": "06:00 AM", "close": "10:00 PM", "isClosed": false },
+  "friday":    { "open": "06:00 AM", "close": "10:00 PM", "isClosed": false },
+  "saturday":  { "open": "08:00 AM", "close": "06:00 PM", "isClosed": false },
+  "sunday":    { "open": "08:00 AM", "close": "06:00 PM", "isClosed": true  }
+}
+```
+
+<Tip>
+  Set `isClosed: true` for any day the activity is unavailable. The `open` and `close` values are display strings — use `HH:MM AM/PM` format for consistency with the admin portal UI.
+</Tip>
+
+---
+
+## Get All Sports
+
+Returns all sport activity records with their charges, timing, and images. Requires any valid JWT.
+
+```
+GET /api/sport/get/sports
+```
+
+<ResponseField name="id" type="number">Sport activity ID.</ResponseField>
+<ResponseField name="activity" type="string">Display name of the activity.</ResponseField>
+<ResponseField name="description" type="string">Optional description text.</ResponseField>
+<ResponseField name="isActive" type="boolean">Whether the activity is open for subscriptions.</ResponseField>
+<ResponseField name="order" type="number">Display ordering index.</ResponseField>
+<ResponseField name="images" type="string[]">JSON array of activity image URLs (up to 5).</ResponseField>
+<ResponseField name="timing" type="object">Weekly schedule for gents (see Timing JSON format above).</ResponseField>
+<ResponseField name="timingLadies" type="object">Weekly schedule for ladies.</ResponseField>
+<ResponseField name="dressCodeDos" type="string">Rich-text dress code requirements.</ResponseField>
+<ResponseField name="dressCodeDonts" type="string">Rich-text dress code prohibitions.</ResponseField>
+<ResponseField name="dos" type="string">General activity dos (rich text).</ResponseField>
+<ResponseField name="donts" type="string">General activity don'ts (rich text).</ResponseField>
+<ResponseField name="sportCharge" type="SportChargeDto[]">List of charge entries for this activity.</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/sport/get/sports \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Create Sport
+
+<Note>
+  Requires `Sports` module permission with `create` action.
+</Note>
+
+Accepts `multipart/form-data`. The `timing`, `timingLadies`, and `sportCharge` fields must be sent as JSON strings when submitting form data — the server parses them automatically.
+
+```
+POST /api/sport/create/sport
+```
+
+<ParamField body="activity" type="string" required>
+  Display name for the activity (e.g. `"Swimming"`, `"Tennis"`).
+</ParamField>
+
+<ParamField body="isActive" type="boolean | string" required>
+  Whether the activity is active. Pass `true`/`false` or `"true"`/`"false"`.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Optional descriptive text shown to members.
+</ParamField>
+
+<ParamField body="order" type="number">
+  Integer display order for listing UIs. Defaults to `0`.
+</ParamField>
+
+<ParamField body="timing" type="string (JSON)">
+  Weekly timing schedule for gents serialized as a JSON string. See [Timing JSON Format](#timing-json-format) above.
+</ParamField>
+
+<ParamField body="timingLadies" type="string (JSON)">
+  Weekly timing schedule for ladies serialized as a JSON string.
+</ParamField>
+
+<ParamField body="dressCodeDos" type="string">
+  Rich-text content for dress code requirements.
+</ParamField>
+
+<ParamField body="dressCodeDonts" type="string">
+  Rich-text content for dress code prohibitions.
+</ParamField>
+
+<ParamField body="dos" type="string">
+  General activity rules (rich text).
+</ParamField>
+
+<ParamField body="donts" type="string">
+  General activity prohibitions (rich text).
+</ParamField>
+
+<ParamField body="sportCharge" type="string (JSON array)">
+  JSON array of `SportChargeDto` objects (see [Sport Charges](#sport-charges) below). Serialized as a JSON string when sending as form data.
+</ParamField>
+
+<ParamField body="files" type="file[]">
+  Up to 5 image files (`multipart/form-data` field: `files`).
+</ParamField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/sport/create/sport \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "activity=Swimming" \
+  -F "isActive=true" \
+  -F "order=1" \
+  -F 'timing={"monday":{"open":"06:00 AM","close":"09:00 PM","isClosed":false},"tuesday":{"open":"06:00 AM","close":"09:00 PM","isClosed":false},"wednesday":{"open":"06:00 AM","close":"09:00 PM","isClosed":false},"thursday":{"open":"06:00 AM","close":"09:00 PM","isClosed":false},"friday":{"open":"06:00 AM","close":"09:00 PM","isClosed":false},"saturday":{"open":"07:00 AM","close":"07:00 PM","isClosed":false},"sunday":{"open":"07:00 AM","close":"07:00 PM","isClosed":false}}' \
+  -F 'sportCharge=[{"chargeType":"PER_MONTH","memberCharges":"3000.00","spouseCharges":"1500.00","childrenCharges":"1000.00","guestCharges":"5000.00"}]' \
+  -F "files=@/path/to/pool.jpg"
+```
+
+---
+
+## Update Sport
+
+<Note>
+  Requires `Sports` module permission with `update` action.
+</Note>
+
+Partially updates a sport record. Send `multipart/form-data`. Pass `?id=` in the query string to identify the record.
+
+```
+PATCH /api/sport/update/sport?id={id}
+```
+
+<ParamField query="id" type="string" required>
+  Numeric ID of the sport to update.
+</ParamField>
+
+All body fields from [Create Sport](#create-sport) are accepted and optional. Additionally:
+
+<ParamField body="existingimgs" type="string | string[]">
+  JSON string or array of existing image URLs to retain alongside any new `files`.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH "https://admin.peshawarservicesclub.com/api/sport/update/sport?id=1" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "isActive=false" \
+  -F 'sportCharge=[{"chargeType":"PER_MONTH","memberCharges":"3500.00","spouseCharges":"1800.00","childrenCharges":"1200.00","guestCharges":"5500.00"},{"chargeType":"PER_DAY","memberCharges":"200.00","guestCharges":"350.00"}]' \
+  -F "existingimgs=https://cdn.psc.com/sports/pool1.jpg"
+```
+
+---
+
+## Delete Sport
+
+<Note>
+  Requires `Sports` module permission with `delete` action.
+</Note>
+
+Permanently removes a sport activity record.
+
+```
+DELETE /api/sport/delete/sport?id={id}
+```
+
+<ParamField query="id" type="string" required>
+  Numeric ID of the sport activity to delete.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/sport/delete/sport?id=3" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Sport Charges
+
+Each sport can have multiple `SportCharge` records — one per `ChargeType`. Charges are submitted as part of the `sportCharge` array in the create/update body and are upserted by the service layer.
+
+```json title="SportChargeDto Example"
+{
+  "id": "optional-existing-id",
+  "chargeType": "PER_MONTH",
+  "memberCharges": "3000.00",
+  "spouseCharges": "1500.00",
+  "childrenCharges": "1000.00",
+  "guestCharges": "5000.00",
+  "affiliatedClubCharges": "4000.00"
+}
+```
+
+<ResponseField name="id" type="string">
+  Optional — existing charge record ID for updates. Omit for new charges.
+</ResponseField>
+
+<ResponseField name="chargeType" type="ChargeType">
+  Billing cycle: `PER_DAY`, `PER_MONTH`, `PER_GAME`, or `PER_HOUR`.
+</ResponseField>
+
+<ResponseField name="memberCharges" type="string">
+  Charge amount for club members (decimal string, nullable).
+</ResponseField>
+
+<ResponseField name="spouseCharges" type="string">
+  Charge amount for member spouses (decimal string, nullable).
+</ResponseField>
+
+<ResponseField name="childrenCharges" type="string">
+  Charge amount for member children (decimal string, nullable).
+</ResponseField>
+
+<ResponseField name="guestCharges" type="string">
+  Charge amount for guests (decimal string, nullable).
+</ResponseField>
+
+<ResponseField name="affiliatedClubCharges" type="string">
+  Charge amount for affiliated club members (decimal string, nullable).
+</ResponseField>
+
+---
+
+## Sport Subscriptions
+
+Sport subscriptions are created when a member enrolls in an activity. The `SportSubscription` model links a member to a sport with a `ChargeType` and date range.
+
+```json title="SportSubscription Schema"
+{
+  "id": 42,
+  "memberId": 1001,
+  "sportId": 1,
+  "chargeType": "PER_MONTH",
+  "startDate": "2025-01-01T00:00:00.000Z",
+  "endDate": "2025-12-31T00:00:00.000Z",
+  "totalPaid": "36000.00",
+  "isActive": true,
+  "createdAt": "2025-01-01T10:00:00.000Z",
+  "updatedAt": "2025-06-01T08:00:00.000Z"
+}
+```
+
+<ResponseField name="id" type="number">Subscription record ID.</ResponseField>
+<ResponseField name="memberId" type="number">The `Sno` of the subscribing member.</ResponseField>
+<ResponseField name="sportId" type="number">ID of the sport activity.</ResponseField>
+<ResponseField name="chargeType" type="ChargeType">Billing cycle applied to this subscription.</ResponseField>
+<ResponseField name="startDate" type="string">Subscription start date (ISO 8601).</ResponseField>
+<ResponseField name="endDate" type="string">Subscription end date (ISO 8601), or `null` for open-ended.</ResponseField>
+<ResponseField name="totalPaid" type="string">Cumulative amount paid for this subscription.</ResponseField>
+<ResponseField name="isActive" type="boolean">Whether the subscription is currently active.</ResponseField>
+
+<Note>
+  Subscription management (creating, renewing, cancelling) is handled through the bookings/accounts flow and not directly via the `/api/sport/` controller.
+</Note>

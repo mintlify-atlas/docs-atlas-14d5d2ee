@@ -1,0 +1,274 @@
+---
+title: "Accounts Module — Bills, Vouchers, and Payment History"
+sidebarTitle: "Accounts"
+description: "Manage member monthly bills via CSV/Excel upload, inspect PaymentVoucher lifecycle states, understand VoucherType classifications, and confirm KuickPay transactions."
+---
+
+The Accounts module consolidates all financial operations for club members — monthly statement upload, per-member bill retrieval, payment voucher management, and the history of bill payments including KuickPay online transactions. All admin-facing endpoints under `/api/accounts` and `/api/payment` require the **Accounts** module permission, enforced by the `@ModuleAccess(MODULES.ACCOUNTS)` decorator on each controller method.
+
+## Monthly Bill Upload
+
+PSC generates monthly statements for every member (accommodation charges, subscriptions, etc.) in CSV or Excel format. The Accounts page in the admin portal provides an upload form that posts the file to the backend, where it is parsed and stored as `BillPaymentHistory` records.
+
+**Endpoint:** `POST /api/accounts/upload-bills`
+
+Content type: `multipart/form-data`
+
+<ParamField body="month" type="string" required>
+  Month in numeric string format (e.g. `"8"` for August).
+</ParamField>
+<ParamField body="year" type="string" required>
+  Four-digit year string (e.g. `"2025"`).
+</ParamField>
+<ParamField body="file" type="file" required>
+  The CSV or Excel file containing member bill data. Field name must be `file`.
+</ParamField>
+
+```typescript
+export const uploadMonthlyBills = async (month: string, year: string, file: File) => {
+  const formData = new FormData();
+  formData.append("month", month);
+  formData.append("year", year);
+  formData.append("file", file);
+
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/accounts/upload-bills",
+    formData,
+    {
+      withCredentials: true,
+      headers: { "Content-Type": "multipart/form-data" },
+    }
+  );
+  return response.data;
+};
+```
+
+**Response (200):**
+
+```json
+{
+  "message": "Bills uploaded successfully",
+  "processed": 1240,
+  "skipped": 3
+}
+```
+
+<Warning>
+  Duplicate uploads for the same `month`/`year` combination will overwrite existing records. Verify the file before uploading to avoid incorrect billing data.
+</Warning>
+
+## Retrieve Member Bills
+
+### Admin — Retrieve for a Specific Member
+
+**Endpoint:** `GET /api/accounts/admin/bills`
+
+Returns bill records for a specific `membershipNo`, optionally filtered by `month` and `year`.
+
+<ParamField query="membershipNo" type="string" required>
+  The member's `Membership_No`.
+</ParamField>
+<ParamField query="month" type="string">
+  Month filter (numeric string).
+</ParamField>
+<ParamField query="year" type="string">
+  Year filter (four-digit string).
+</ParamField>
+
+```typescript
+export const getMonthlyBill = async (membershipNo, month?, year?) => {
+  const params = new URLSearchParams({ membershipNo });
+  if (month) params.append("month", month);
+  if (year)  params.append("year",  year);
+
+  const response = await axios.get(
+    `https://admin.peshawarservicesclub.com/api/accounts/admin/bills?${params}`,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+### Admin — List All Bills for a Period
+
+**Endpoint:** `GET /api/accounts/list-bills?month={m}&year={y}`
+
+Returns all bill records uploaded for a given month/year pair — useful for auditing the full upload batch.
+
+```typescript
+export const listMonthlyBills = async (month: string, year: string) => {
+  const response = await axios.get(
+    `https://admin.peshawarservicesclub.com/api/accounts/list-bills?month=${month}&year=${year}`,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+## Payment Vouchers
+
+Payment vouchers (`PaymentVoucher`) record individual financial transactions against bookings. They are created automatically by the booking service when a payment is made, and can be confirmed or cancelled by admins through the portal.
+
+### VoucherType Enum
+
+| Value | Description |
+|-------|-------------|
+| `FULL_PAYMENT` | Complete payment for the booking amount |
+| `HALF_PAYMENT` | Partial payment — 50% or custom split |
+| `REFUND` | Money returned to the member after cancellation or adjustment |
+| `ADJUSTMENT` | Manual balance correction by an admin |
+| `ADVANCE_PAYMENT` | Payment received before the service date |
+| `TO_BILL` | Charges deferred to the member's monthly statement |
+
+### VoucherStatus Lifecycle
+
+```
+PENDING ──▶ CONFIRMED
+        └─▶ CANCELLED
+        └─▶ EXPIRED   (automatic, for time-limited online vouchers)
+```
+
+### PaymentMode Enum
+
+| Value | Description |
+|-------|-------------|
+| `CASH` | Cash payment at the counter |
+| `ONLINE` | Online bank transfer |
+| `CARD` | Debit/credit card |
+| `CHECK` | Cheque payment (`check_number`, `bank_name` fields) |
+| `KUICKPAY` | KuickPay payment gateway transaction |
+
+### Channel Enum
+
+| Value | Description |
+|-------|-------------|
+| `ADMIN_PORTAL` | Voucher created by an admin through this portal |
+| `KUICKPAY` | Voucher created automatically via KuickPay webhook |
+
+## Member Vouchers
+
+**Endpoint:** `GET /api/payment/admin/member-vouchers?membershipNo={no}`
+
+Returns all vouchers ever generated for a specific member across all booking types.
+
+```typescript
+export const getMemberVouchers = async (membershipNo: string) => {
+  const response = await axios.get(
+    `https://admin.peshawarservicesclub.com/api/payment/admin/member-vouchers?membershipNo=${membershipNo}`,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+**Response (200):**
+
+```json
+[
+  {
+    "id": 88,
+    "consumer_number": "PSC2025080100001",
+    "booking_type": "ROOM",
+    "booking_id": 512,
+    "membership_no": "PSC-001",
+    "amount": "75000.00",
+    "payment_mode": "CASH",
+    "channel": "ADMIN_PORTAL",
+    "voucher_type": "FULL_PAYMENT",
+    "status": "CONFIRMED",
+    "issued_at": "2025-08-01T09:15:00Z",
+    "issued_by": "Asad Khan",
+    "paid_at": "2025-08-01T09:15:00Z"
+  }
+]
+```
+
+## Voucher Confirmation
+
+Admins with the Bookings module permission can update a voucher's status — most commonly to confirm a pending KuickPay or cheque payment.
+
+**Endpoint:** `PATCH /api/booking/voucher/update-status`
+
+```typescript
+const response = await axios.patch(
+  "https://admin.peshawarservicesclub.com/api/booking/voucher/update-status",
+  { voucherId: 88, status: "CONFIRMED" },
+  { withCredentials: true }
+);
+```
+
+## Cancel a Balance Voucher
+
+**Endpoint:** `POST /api/payment/admin/balance/cancel/{id}`
+
+Cancels a specific voucher by ID, typically used when a member's payment is reversed.
+
+```typescript
+export const cancelBalanceVoucher = async (id: number) => {
+  const response = await axios.post(
+    `https://admin.peshawarservicesclub.com/api/payment/admin/balance/cancel/${id}`,
+    {},
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+## Bill Payment History
+
+The `BillPaymentHistory` model stores records of bill payments — distinct from booking vouchers. It is used for monthly subscription billing collected via the KuickPay channel.
+
+**Endpoint:** `GET /api/payment/admin/bill-payment-history/{membershipNo}`
+
+```typescript
+export const getBillPaymentHistory = async (membershipNo: string) => {
+  const response = await axios.get(
+    `https://admin.peshawarservicesclub.com/api/payment/admin/bill-payment-history/${membershipNo}`,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+**Response (200):**
+
+```json
+[
+  {
+    "id": 301,
+    "membershipNo": "PSC-001",
+    "amount": "12500.00",
+    "status": "PAID",
+    "consumerNo": "BILL2025080001",
+    "paidAt": "2025-08-05T14:20:00Z",
+    "createdAt": "2025-08-01T00:00:00Z"
+  }
+]
+```
+
+<Info>
+  The `consumerNo` is a unique identifier used by KuickPay to associate the payment with the correct member bill. It is generated by the backend when the bill record is created.
+</Info>
+
+## KuickPay Integration
+
+KuickPay is the online payment gateway used by members to pay their monthly bills and booking vouchers from the mobile app. The gateway calls a backend webhook that:
+
+1. Validates the `consumer_number` against existing `PaymentVoucher` or `BillPaymentHistory` records.
+2. Sets `status = "PAID"` / `"CONFIRMED"` and records `paid_at`, `transaction_id`, `invoice_no`, and `gateway_meta` (full webhook JSON).
+3. Updates the member's `Balance` and booking `paymentStatus` accordingly.
+
+Admins can view KuickPay-originated vouchers in the member's voucher history — they are identified by `channel: "KUICKPAY"` and `payment_mode: "KUICKPAY"`.
+
+## Accounts Endpoint Summary
+
+| Method | Path | Permission | Purpose |
+|--------|------|-----------|---------|
+| `POST` | `/accounts/upload-bills` | Accounts — create | Upload monthly bill CSV |
+| `GET` | `/accounts/admin/bills` | Accounts — read | Get bills for a member |
+| `GET` | `/accounts/admin/latest-bill` | Accounts — read | Get most recent bill |
+| `GET` | `/accounts/list-bills` | Accounts — read | List all bills for a period |
+| `GET` | `/payment/admin/member-vouchers` | Accounts — read | All vouchers for a member |
+| `GET` | `/payment/admin/bill-payment-history/{no}` | Accounts — read | Bill payment history |
+| `POST` | `/payment/admin/balance/cancel/{id}` | Accounts — update | Cancel a voucher |
+| `PATCH` | `/booking/voucher/update-status` | Bookings — update | Confirm/cancel a voucher |

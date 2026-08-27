@@ -1,0 +1,212 @@
+---
+title: "PSC ERP System Architecture Overview"
+sidebarTitle: "Overview"
+description: "Explore the two-app monorepo structure, request flow from browser to database, NestJS module organization, and global middleware configuration for PSC ERP."
+---
+
+PSC ERP is structured as a two-application monorepo — a NestJS REST API backend and a React-based admin portal — that work together to manage all club operations at Peshawar Services Club. Neither application uses a shared workspace manager; they are independent projects that communicate exclusively over HTTP with cookie-based authentication. The backend exposes every endpoint under the `/api` global prefix and runs on port **3000**, while the admin portal is a Vite + React 18 SPA that runs on port **5173** and issues all requests to that API.
+
+## Application Layout
+
+<CardGroup cols={2}>
+  <Card title="psc-backend" icon="server">
+    **NestJS 11** REST API  
+    Port `3000` (local) / `https://admin.peshawarservicesclub.com/api` (production)  
+    Prisma ORM + MySQL database  
+    JWT cookie authentication (`access_token` + `refresh_token`)
+  </Card>
+  <Card title="admin-portal" icon="browser">
+    **Vite + React 18** SPA with shadcn/ui  
+    Port `5173` (local) / `https://admin.peshawarservicesclub.com` (production)  
+    All API calls use `withCredentials: true`  
+    Custom header `Client-Type: web` on every request
+  </Card>
+</CardGroup>
+
+## Request Flow
+
+Every admin action travels the same pipeline from browser to database and back. Understanding this chain is important when tracing errors or auditing security boundaries.
+
+```
+Admin Portal (React, :5173)
+        │
+        │  HTTPS + cookie (access_token)
+        │  Header: Client-Type: web
+        ▼
+NestJS API (:3000)
+        │
+        ├─ CORS check (allowlist of origins)
+        ├─ cookie-parser middleware
+        ├─ JwtAccGuard  →  validates access_token cookie
+        ├─ PermissionsGuard  →  checks Admin.permissions JSON
+        ├─ UserRateLimitInterceptor  →  per-user sliding window
+        ├─ ValidationPipe  →  DTO whitelist + transform
+        │
+        ▼
+Prisma Client (ORM layer)
+        │
+        ▼
+MySQL Database
+```
+
+<Steps>
+  <Step title="CORS & Cookie Parsing">
+    `main.ts` enables CORS for a strict origin allowlist (localhost:5173, the production domain, and the VPS IP) with `credentials: true`. `cookie-parser` is registered as global middleware so cookies are accessible in every guard and service.
+  </Step>
+  <Step title="JWT Authentication">
+    `JwtAccGuard` validates the `access_token` httpOnly cookie on every protected route. Mobile clients may alternatively send a `Bearer` token in the `Authorization` header — the guard accepts both.
+  </Step>
+  <Step title="Permission Check">
+    `PermissionsGuard` reads the `Admin.permissions` JSON column from the database, normalises it into a `PermissionMatrix` (v2 format), and verifies that the resolved action (`read/create/update/delete`) is granted for the requested module.
+  </Step>
+  <Step title="Rate Limiting">
+    `UserRateLimitInterceptor` enforces a per-user, per-module sliding window of 60 seconds. Defaults are **100 requests/min** for admins and **60 requests/min** for members; both limits are overridable via `API_RATE_LIMIT_ADMIN` and `API_RATE_LIMIT_MEMBER` environment variables. Every request is logged to `AdminRequestLog` or `MemberRequestLog`.
+  </Step>
+  <Step title="Validation">
+    The global `ValidationPipe` is configured with `whitelist: true`, `forbidNonWhitelisted: true`, and `transform: true` — unknown properties are stripped and rejected, and primitive types are automatically coerced.
+  </Step>
+  <Step title="Prisma → MySQL">
+    Services call Prisma Client methods. Prisma translates these to parameterised SQL queries against the MySQL database. The `DATABASE_URL` environment variable configures the connection.
+  </Step>
+</Steps>
+
+## Global Bootstrap Configuration
+
+The following settings are applied once in `main.ts` and affect every request across the entire API.
+
+```typescript
+// psc-backend/src/main.ts
+app.enableCors({
+  origin: [
+    'https://psc.up.railway.app',
+    'http://localhost:5173',
+    'https://admin.peshawarservicesclub.com',
+    // ... VPS IP variants
+  ],
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Client-Type'],
+  credentials: true,
+});
+app.use(cookieParser());
+app.setGlobalPrefix('api');
+app.useGlobalPipes(
+  new ValidationPipe({
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    transform: true,
+  }),
+);
+// Trust x-forwarded-for from the reverse proxy for real IP identification
+app.set('trust proxy', 1);
+
+await app.listen(process.env.PORT ?? 3000, '0.0.0.0');
+```
+
+<Note>
+  `trust proxy 1` is required so that `UserRateLimitInterceptor` and request logs capture the real client IP from the `x-forwarded-for` header when running behind a reverse proxy or Railway's load balancer.
+</Note>
+
+## NestJS Module Organisation
+
+The root `AppModule` composes every domain module into the application. Each module encapsulates its own controllers, services, and Prisma queries — there are no cross-module service injections except through `PrismaModule` (global) and `ConfigModule` (global).
+
+<CardGroup cols={3}>
+  <Card title="Auth" icon="lock">
+    Login, logout, token refresh, biometric auth, OTP flows
+  </Card>
+  <Card title="Admin" icon="user-shield">
+    Admin CRUD, permission assignment, profile management
+  </Card>
+  <Card title="Member" icon="users">
+    Member records, status management, session enforcement
+  </Card>
+  <Card title="Booking" icon="calendar-check">
+    Unified booking overview and cross-venue search
+  </Card>
+  <Card title="Room" icon="bed">
+    Room inventory, room types, out-of-order, reservations
+  </Card>
+  <Card title="Hall" icon="building">
+    Hall inventory, capacity, out-of-order, reservations
+  </Card>
+  <Card title="Lawn" icon="tree">
+    Lawn inventory, categories, out-of-order, reservations
+  </Card>
+  <Card title="Photoshoot" icon="camera">
+    Photoshoot studio inventory and reservations
+  </Card>
+  <Card title="Sport" icon="futbol">
+    Sports activities, charges, timing, subscriptions
+  </Card>
+  <Card title="Payment" icon="credit-card">
+    PaymentVoucher lifecycle, KuickPay webhook, bill generation
+  </Card>
+  <Card title="Accounts" icon="file-invoice-dollar">
+    Financial summaries, bill payment history, voucher reconciliation
+  </Card>
+  <Card title="Dashboard" icon="chart-bar">
+    Aggregated stats and KPIs for the admin portal home screen
+  </Card>
+  <Card title="Affiliation" icon="handshake">
+    Affiliated club management and cross-club room bookings
+  </Card>
+  <Card title="Content" icon="newspaper">
+    Events, announcements, club rules, About Us, promotional ads
+  </Card>
+  <Card title="Messing" icon="utensils">
+    Menu categories, sub-categories, and menu items
+  </Card>
+  <Card title="Notification" icon="bell">
+    Push notifications, FCM delivery, delivery tracking
+  </Card>
+  <Card title="Activity Notifications" icon="activity">
+    In-app admin activity feed with per-recipient read state
+  </Card>
+  <Card title="Feedback" icon="message-square">
+    Member feedback, categories, sub-categories, admin remarks
+  </Card>
+  <Card title="Reports" icon="chart-line">
+    Room, hall, and photoshoot booking reports
+  </Card>
+  <Card title="Realtime" icon="zap">
+    WebSocket gateway for live updates in the admin portal
+  </Card>
+  <Card title="Schedular" icon="clock">
+    Cron jobs: holding expiry cleanup, booking reminders, etc.
+  </Card>
+  <Card title="Cloudinary" icon="image">
+    Image upload, transformation, and CDN delivery
+  </Card>
+  <Card title="Mailer" icon="mail">
+    Transactional email via Nodemailer / SMTP
+  </Card>
+  <Card title="Prisma" icon="database">
+    Global Prisma client provider (imported by all feature modules)
+  </Card>
+</CardGroup>
+
+## Static Assets
+
+Bills and PDF vouchers are served directly from the NestJS process as static files:
+
+```typescript
+app.useStaticAssets(getBillsRoot(), { prefix: '/bills/' });
+```
+
+Generated bill PDFs are accessible at `https://admin.peshawarservicesclub.com/bills/<filename>`.
+
+## Environment Variables
+
+<Note>
+  All environment-specific configuration is injected via `ConfigModule.forRoot({ isGlobal: true })`. There is no `.env` file committed to the repository — each deployment environment sets these values directly.
+</Note>
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Prisma MySQL connection string |
+| `PORT` | HTTP listen port (defaults to `3000`) |
+| `JWT_ACCESS_SECRET` | Secret for signing `access_token` JWTs |
+| `JWT_REFRESH_SECRET` | Secret for signing `refresh_token` JWTs |
+| `API_RATE_LIMIT_ADMIN` | Admin request cap per 60-second window (default `100`) |
+| `API_RATE_LIMIT_MEMBER` | Member request cap per 60-second window (default `60`) |
+| `CLOUDINARY_*` | Cloudinary credentials for image storage |

@@ -1,0 +1,389 @@
+---
+title: "Feedback Management API — Member Complaints & Suggestions"
+sidebarTitle: "Feedback"
+description: "Submit, triage, and resolve member feedback with a full category taxonomy, admin remarks, and status lifecycle from PENDING through COMPLETED."
+---
+
+The Feedback API allows club members to submit complaints, suggestions, and other communications through the mobile app, and provides admins with tools to categorise, remark on, and resolve each submission. Feedback follows a three-stage lifecycle (`PENDING → IN_PROCESS → COMPLETED`) and supports a two-level taxonomy of categories and subcategories that admins maintain. When a member submits feedback, an activity notification is automatically dispatched to all admins with the Feedback module permission.
+
+<Info>
+  Member-facing endpoints (`POST /api/feedback/create`, `GET /api/feedback/categories`, `GET /api/feedback/subcategories`, `GET /api/feedback/categories-subcategories`) are guarded by `JwtAccGuard` and require a valid member access token cookie. Admin endpoints use `ModuleAccess(FEEDBACK)`.
+</Info>
+
+---
+
+## Feedback Status Lifecycle
+
+Every feedback record begins in `PENDING` status. Admins advance the status using the `PATCH /:id/status` endpoint.
+
+| Status | Meaning |
+|---|---|
+| `PENDING` | Newly submitted, not yet reviewed |
+| `IN_PROCESS` | Under review or being addressed by staff |
+| `COMPLETED` | Resolved; member may be notified |
+
+---
+
+## Member Endpoints
+
+### Submit Feedback
+
+Creates a new feedback record linked to the authenticated member. An activity notification is dispatched to all admins with Feedback read access.
+
+```http
+POST /api/feedback/create
+Content-Type: application/json
+Client-Type: web
+```
+
+```json
+{
+  "subject": "Pool maintenance delay",
+  "categoryId": 3,
+  "subCategoryId": 7,
+  "message": "The swimming pool has been under maintenance for over two weeks with no update provided."
+}
+```
+
+<ParamField body="subject" type="string" required>
+  A short summary of the feedback item. Displayed as the title in admin lists.
+</ParamField>
+
+<ParamField body="categoryId" type="number" required>
+  The `id` of the `FeedbackCategory` to associate with this feedback. Retrieve valid IDs from `GET /api/feedback/categories`.
+</ParamField>
+
+<ParamField body="subCategoryId" type="number" required>
+  The `id` of the `FeedbackSubCategory`. Retrieve valid IDs from `GET /api/feedback/subcategories`.
+</ParamField>
+
+<ParamField body="message" type="string" required>
+  Full description of the feedback, complaint, or suggestion.
+</ParamField>
+
+---
+
+### List Categories
+
+Returns all feedback categories. Accessible by both authenticated members and admins.
+
+```http
+GET /api/feedback/categories
+Client-Type: web
+```
+
+```json
+[
+  { "id": 1, "name": "Facilities", "createdAt": "2024-01-10T10:00:00.000Z" },
+  { "id": 2, "name": "Staff", "createdAt": "2024-01-10T10:05:00.000Z" }
+]
+```
+
+---
+
+### List Subcategories
+
+Returns all feedback subcategories. Accessible by both members and admins.
+
+```http
+GET /api/feedback/subcategories
+Client-Type: web
+```
+
+---
+
+### List Categories & Subcategories (Combined)
+
+Returns both lists in a single round-trip. Useful for populating mobile or web form dropdowns.
+
+```http
+GET /api/feedback/categories-subcategories
+Client-Type: web
+```
+
+```json
+{
+  "categories": [
+    { "id": 1, "name": "Facilities" }
+  ],
+  "subCategories": [
+    { "id": 7, "name": "Swimming Pool" }
+  ]
+}
+```
+
+---
+
+## Admin Endpoints
+
+### List All Feedback
+
+Returns all feedback records with associated member, category, subcategory, and remarks. Requires Feedback module read permission.
+
+```http
+GET /api/feedback
+Client-Type: web
+```
+
+```json
+[
+  {
+    "id": 12,
+    "memberNo": "PSC-0042",
+    "subject": "Pool maintenance delay",
+    "message": "The swimming pool has been under maintenance for two weeks...",
+    "status": "PENDING",
+    "categoryId": 3,
+    "subCategoryId": 7,
+    "otherSubCategory": null,
+    "createdAt": "2024-06-10T09:00:00.000Z",
+    "remarks": []
+  }
+]
+```
+
+---
+
+### Update Feedback Status
+
+Advances or changes the status of a feedback record. Requires Feedback module permission.
+
+```http
+PATCH /api/feedback/:id/status
+Content-Type: application/json
+Client-Type: web
+```
+
+<ParamField path="id" type="number" required>
+  The `id` of the feedback record to update.
+</ParamField>
+
+<ParamField body="status" type="string" required>
+  New status value. Must be one of: `PENDING`, `IN_PROCESS`, `COMPLETED`.
+</ParamField>
+
+```json
+{ "status": "IN_PROCESS" }
+```
+
+---
+
+### Add Admin Remark
+
+Appends an admin remark to a feedback record. Creates a `FeedbackRemark` row linked to the feedback. Requires Feedback module update permission (`ActionAccess('update')`).
+
+```http
+POST /api/feedback/:id/remark
+Content-Type: application/json
+Client-Type: web
+```
+
+<ParamField path="id" type="number" required>
+  The `id` of the feedback record.
+</ParamField>
+
+<ParamField body="remark" type="string" required>
+  The remark text to append.
+</ParamField>
+
+<ParamField body="adminName" type="string" required>
+  Display name of the admin adding the remark. Stored as an audit field on the `FeedbackRemark` record.
+</ParamField>
+
+```json
+{
+  "remark": "Escalated to the Facilities Manager for review.",
+  "adminName": "Ahmed Khan"
+}
+```
+
+---
+
+### Assign Category to Feedback
+
+Updates the `categoryId` on an existing feedback record. Pass `null` to clear the category.
+
+```http
+PATCH /api/feedback/:id/category
+Content-Type: application/json
+Client-Type: web
+```
+
+<ParamField path="id" type="number" required>The feedback record ID.</ParamField>
+
+<ParamField body="categoryId" type="number | null" required>
+  The new `FeedbackCategory.id`, or `null` to remove the category assignment.
+</ParamField>
+
+---
+
+### Assign Subcategory to Feedback
+
+Updates the `subCategoryId` on an existing feedback record. Optionally accepts a free-text `otherSubCategory` string for cases that do not fit an existing subcategory.
+
+```http
+PATCH /api/feedback/:id/subcategory
+Content-Type: application/json
+Client-Type: web
+```
+
+<ParamField path="id" type="number" required>The feedback record ID.</ParamField>
+
+<ParamField body="subCategoryId" type="number | null" required>
+  The new `FeedbackSubCategory.id`, or `null`.
+</ParamField>
+
+<ParamField body="otherSubCategory" type="string">
+  Free-text subcategory label to use when no existing subcategory applies.
+</ParamField>
+
+---
+
+## Category & Subcategory Management
+
+Admins maintain the category taxonomy used by members when submitting feedback.
+
+### Create Category
+
+```http
+POST /api/feedback/categories
+Content-Type: application/json
+Client-Type: web
+```
+
+<ParamField body="name" type="string" required>
+  Unique category name (e.g. `Facilities`, `Food & Beverage`).
+</ParamField>
+
+---
+
+### Delete Category
+
+```http
+DELETE /api/feedback/categories/:id
+Client-Type: web
+```
+
+<ParamField path="id" type="number" required>
+  The `FeedbackCategory.id` to delete.
+</ParamField>
+
+<Warning>
+  Deleting a category that is referenced by existing feedback records will set those records' `categoryId` to `null` (the relation is optional). Verify no active feedback items use the category before deleting.
+</Warning>
+
+---
+
+### Create Subcategory
+
+```http
+POST /api/feedback/subcategories
+Content-Type: application/json
+Client-Type: web
+```
+
+<ParamField body="name" type="string" required>
+  Unique subcategory name (e.g. `Swimming Pool`, `Tennis Court`).
+</ParamField>
+
+---
+
+### Delete Subcategory
+
+```http
+DELETE /api/feedback/subcategories/:id
+Client-Type: web
+```
+
+<ParamField path="id" type="number" required>
+  The `FeedbackSubCategory.id` to delete.
+</ParamField>
+
+---
+
+## Data Model Reference
+
+<Accordion title="Feedback record fields">
+  | Field | Type | Description |
+  |---|---|---|
+  | `id` | `number` | Auto-increment primary key |
+  | `memberNo` | `string` | `Membership_No` of the submitting member |
+  | `categoryId` | `number?` | Optional `FeedbackCategory.id` |
+  | `subCategoryId` | `number?` | Optional `FeedbackSubCategory.id` |
+  | `otherSubCategory` | `string?` | Free-text subcategory when no preset matches |
+  | `subject` | `string` | Short summary title |
+  | `message` | `string` | Full feedback body |
+  | `status` | `FeedbackStatus` | `PENDING` \| `IN_PROCESS` \| `COMPLETED` |
+  | `remarks` | `FeedbackRemark[]` | Admin remarks appended over time |
+  | `createdAt` | `DateTime` | Submission timestamp |
+  | `updatedAt` | `DateTime` | Last modification timestamp |
+</Accordion>
+
+<Accordion title="FeedbackRemark fields">
+  | Field | Type | Description |
+  |---|---|---|
+  | `id` | `number` | Auto-increment primary key |
+  | `feedbackId` | `number` | Parent feedback ID |
+  | `adminName` | `string` | Display name of the admin who added the remark |
+  | `remark` | `string` | Remark content |
+  | `createdAt` | `DateTime` | Timestamp when remark was added |
+</Accordion>
+
+---
+
+## Code Examples
+
+<CodeGroup>
+```typescript TypeScript — Submit Feedback (Member)
+const res = await fetch(
+  'https://admin.peshawarservicesclub.com/api/feedback/create',
+  {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'Client-Type': 'web',
+    },
+    body: JSON.stringify({
+      subject: 'Pool maintenance delay',
+      categoryId: 3,
+      subCategoryId: 7,
+      message: 'The swimming pool has been closed without updates.',
+    }),
+  }
+);
+```
+
+```typescript TypeScript — Update Status (Admin)
+await fetch(
+  'https://admin.peshawarservicesclub.com/api/feedback/12/status',
+  {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'Client-Type': 'web',
+    },
+    body: JSON.stringify({ status: 'IN_PROCESS' }),
+  }
+);
+```
+
+```typescript TypeScript — Add Remark (Admin)
+await fetch(
+  'https://admin.peshawarservicesclub.com/api/feedback/12/remark',
+  {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'Client-Type': 'web',
+    },
+    body: JSON.stringify({
+      remark: 'Escalated to Facilities Manager.',
+      adminName: 'Ahmed Khan',
+    }),
+  }
+);
+```
+</CodeGroup>

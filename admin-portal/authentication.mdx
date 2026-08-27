@@ -1,0 +1,207 @@
+---
+title: "Admin Portal Authentication — Login, Cookies, and Sessions"
+sidebarTitle: "Authentication"
+description: "Complete guide to admin login flow, httpOnly cookie lifecycle, access-token refresh, userWho identity endpoint, and logout for the PSC ERP admin portal."
+---
+
+Authentication in the PSC ERP admin portal is entirely cookie-based. When an admin logs in, the backend sets two httpOnly cookies (`access_token` and `refresh_token`) directly on the browser, so no token storage is required in JavaScript. Every subsequent request from the portal automatically carries these cookies because all axios calls are made with `withCredentials: true` and the `Client-Type: web` header.
+
+## Login Flow
+
+<Steps>
+  <Step title="Submit credentials">
+    The portal posts the admin's email and password to `POST /api/auth/login/admin` with the `Client-Type: web` header. The backend validates against the `admin` table (bcrypt comparison) and applies a rate-limit of 5 attempts per 60 seconds via the `ThrottleGuard`.
+  </Step>
+  <Step title="Backend generates tokens">
+    On success, the backend generates an `access_token` (valid for **12 hours**) and a `refresh_token` (valid for **30 days**) using the admin's `id`, `name`, `email`, `role`, and `permissions` as the JWT payload.
+  </Step>
+  <Step title="Cookies are set">
+    Because `Client-Type: web` was sent, the backend writes both tokens as `httpOnly`, `secure` (in production), `sameSite: strict` cookies and responds with `{ message: "Login successful" }`. The browser stores the cookies automatically.
+  </Step>
+  <Step title="Portal reads identity">
+    `RootRedirect` calls `GET /api/auth/user-who` via TanStack Query. The response contains `id`, `name`, `role`, and `permissions`. `SUPER_ADMIN` users are sent to `/dashboard`; other admins are redirected to the first route their permissions allow.
+  </Step>
+</Steps>
+
+### Login Request
+
+```typescript
+// config/apis.ts
+export const authAdmin = async (data: any) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/auth/login/admin",
+    data,
+    {
+      withCredentials: true,
+      headers: {
+        "Client-Type": "web",
+        "Content-Type": "application/json",
+      },
+    }
+  );
+  return response;
+};
+```
+
+**Request body:**
+
+```json
+{
+  "email": "admin@psc.com",
+  "password": "••••••••"
+}
+```
+
+**Response (200):**
+
+```json
+{ "message": "Login successful" }
+```
+
+<Note>
+  For mobile clients (where `Client-Type` is not `web`), the backend returns `{ access_token, refresh_token }` as JSON instead of setting cookies. The admin portal always uses `Client-Type: web`.
+</Note>
+
+## Cookie Lifecycle
+
+| Cookie | TTL | Attributes |
+|--------|-----|-----------|
+| `access_token` | 12 hours | `httpOnly`, `secure` (prod), `sameSite: strict` |
+| `refresh_token` | 30 days | `httpOnly`, `secure` (prod), `sameSite: strict` |
+
+Both cookies are set by the backend with `maxAge` values defined in `auth-token.constants.ts`:
+
+```typescript
+export const ACCESS_TOKEN_EXPIRES_IN       = "12h";
+export const REFRESH_TOKEN_EXPIRES_IN      = "30d";
+export const ACCESS_TOKEN_COOKIE_MAX_AGE   = 12 * 60 * 60 * 1000;   // ms
+export const REFRESH_TOKEN_COOKIE_MAX_AGE  = 30 * 24 * 60 * 60 * 1000; // ms
+```
+
+<Warning>
+  Because both cookies are `httpOnly`, they cannot be read or written by JavaScript. Never attempt to parse or set auth cookies in the frontend code.
+</Warning>
+
+## Identity Endpoint — `user-who`
+
+The `/api/auth/user-who` endpoint is the portal's identity oracle. It is called on every protected page mount via the TanStack Query cache key `["currentUser"]` and returns the current admin's profile and permission matrix.
+
+**Endpoint:** `GET /api/auth/user-who`
+
+```typescript
+// config/apis.ts
+export const userWho = async () => {
+  const response = await axios.get(
+    "https://admin.peshawarservicesclub.com/api/auth/user-who",
+    {
+      withCredentials: true,
+      headers: { "Client-Type": "web", "Content-Type": "application/json" },
+    }
+  );
+  return response.data;
+};
+```
+
+**Response (200) — `ADMIN` role:**
+
+```json
+{
+  "id": 7,
+  "name": "Asad Khan",
+  "role": "ADMIN",
+  "permissions": [
+    { "module": "Members",       "read": true, "create": true, "update": true, "delete": false },
+    { "module": "Room Bookings", "read": true, "create": true, "update": true, "delete": false }
+  ]
+}
+```
+
+**Response (200) — `SUPER_ADMIN` role:**
+
+```json
+{
+  "id": 1,
+  "name": "Super Admin",
+  "role": "SUPER_ADMIN",
+  "permissions": []
+}
+```
+
+<Accordion title="Session enforcement detail">
+  The `user-who` endpoint also enforces single-device sessions. A `sessionToken` UUID is generated at login and stored in both the JWT and the database. If a new login from a different device overwrites the stored `sessionToken`, the old device's access token will fail the `sessionToken` comparison on its next `user-who` call and receive a `403 SESSION_EXPIRED` response. The portal treats any non-2xx response from `user-who` as an unauthenticated state and redirects to `/auth`.
+</Accordion>
+
+## Token Refresh
+
+When the 12-hour `access_token` expires, the portal can obtain a new pair of tokens without requiring the admin to log in again.
+
+**Endpoint:** `POST /api/auth/refresh-tokens`
+
+The endpoint is protected by `JwtRefGuard`, which reads the `refresh_token` cookie (valid for 30 days). On success it issues new `access_token` and `refresh_token` cookies with refreshed TTLs.
+
+```typescript
+// Conceptual call — withCredentials carries the refresh_token cookie automatically
+await axios.post(
+  "https://admin.peshawarservicesclub.com/api/auth/refresh-tokens",
+  {},
+  { withCredentials: true, headers: { "Client-Type": "web" } }
+);
+```
+
+**Response (200):**
+
+```json
+{ "message": "Login successful" }
+```
+
+New `access_token` and `refresh_token` cookies are set in the response `Set-Cookie` headers.
+
+## Logout
+
+**Endpoint:** `POST /api/auth/logout`
+
+Calling this endpoint clears both auth cookies from the browser. The portal calls it when the admin clicks "Sign Out" in the sidebar.
+
+```typescript
+// config/apis.ts
+export const logout = async () => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/auth/logout",
+    {},
+    { withCredentials: true, headers: { "Client-Type": "web" } }
+  );
+  return response;
+};
+```
+
+**Response (200):**
+
+```json
+{ "message": "Logout successful" }
+```
+
+After this call the backend executes `res.clearCookie("access_token")` and `res.clearCookie("refresh_token")`. The TanStack Query cache for `["currentUser"]` becomes stale, and the `withPermissions` HOC redirects all protected pages to `/auth`.
+
+## Admin Management Endpoints
+
+Admins with access to the **Admins** module can create, update, and delete other admin accounts. All three endpoints require the `ADMINS` module permission.
+
+<CardGroup cols={3}>
+  <Card title="Create Admin" icon="user-plus">
+    `POST /api/auth/create/admin`
+
+    Body: `CreateAdminDto` (name, email, password, role, permissions JSON)
+  </Card>
+  <Card title="Update Admin" icon="user-pen">
+    `PATCH /api/auth/update/admin?adminID={id}`
+
+    Body: partial `CreateAdminDto`
+  </Card>
+  <Card title="Remove Admin" icon="user-minus">
+    `DELETE /api/auth/remove/admin?adminID={id}`
+  </Card>
+</CardGroup>
+
+<Info>
+  Only `SUPER_ADMIN` users can promote another admin to `SUPER_ADMIN`. The service layer enforces this restriction even if an `ADMIN` has the Admins module permission.
+</Info>

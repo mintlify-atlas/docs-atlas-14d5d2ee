@@ -1,0 +1,320 @@
+---
+title: "Socket.IO Real-Time Gateway Events and Configuration"
+sidebarTitle: "Real-time"
+description: "Reference for the PSC ERP Socket.IO gateway: namespace, auth, admin room joining, payment subscription events, and activity notification delivery."
+---
+
+PSC ERP exposes a Socket.IO gateway on the `/realtime` namespace to push live updates to the admin portal and to the mobile app. Two categories of events flow through it: **payment status updates** that notify a waiting client the moment a KuickPay transaction is confirmed, and **activity notifications** that alert admins in real time when bookings are created, cancelled, or updated. The gateway authenticates connecting clients by verifying a JWT from either the `access_token` cookie or the socket handshake auth object.
+
+## Gateway Configuration
+
+The `RealtimeGateway` is decorated with `@WebSocketGateway` and registered in `RealtimeModule`. It connects to the same NestJS process on the default Socket.IO port (which matches the HTTP server port, `3000`).
+
+```typescript src/realtime/realtime.gateway.ts
+@WebSocketGateway({
+  cors: {
+    origin: [
+      'https://psc.up.railway.app',
+      'http://localhost:5173',
+      'https://193.203.169.122',
+      'http://193.203.169.122',
+      'http://193.203.169.122:8080',
+      'https://193.203.169.122:8080',
+      'https://admin.peshawarservicesclub.com',
+    ],
+    credentials: true,
+  },
+  namespace: 'realtime',
+})
+export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
+  @WebSocketServer() server: Server;
+  // ...
+}
+```
+
+<Note>
+  The CORS `origin` list is hard-coded in the gateway decorator. To add a new allowed origin (for example, a staging domain), update this array and redeploy. The `credentials: true` flag is required because the web portal authenticates via the `access_token` httpOnly cookie.
+</Note>
+
+## Namespace
+
+All connections must target the `/realtime` namespace. Connecting to the root namespace (no path) will not reach this gateway.
+
+| Property | Value |
+|----------|-------|
+| Namespace | `/realtime` |
+| Transport | WebSocket (with polling fallback) |
+| CORS credentials | `true` |
+| Production URL | `https://admin.peshawarservicesclub.com` |
+| Local URL | `http://localhost:3000` |
+
+## Authentication
+
+The gateway supports two JWT delivery methods, tried in order:
+
+1. **Handshake auth token** — `socket.handshake.auth.token` (preferred for mobile clients and custom web clients)
+2. **Cookie** — The `access_token` value parsed from `socket.handshake.headers.cookie` (used automatically by the admin portal, which relies on httpOnly cookie auth)
+
+```typescript src/realtime/realtime.gateway.ts (token extraction)
+private extractAccessToken(client: Socket) {
+  const authToken = client.handshake.auth?.token;
+  if (typeof authToken === 'string' && authToken) return authToken;
+
+  const rawCookie = client.handshake.headers.cookie || '';
+  const cookies = rawCookie.split(';').reduce<Record<string, string>>((acc, part) => {
+    const [rawKey, ...rawValue] = part.trim().split('=');
+    if (!rawKey) return acc;
+    acc[rawKey] = decodeURIComponent(rawValue.join('='));
+    return acc;
+  }, {});
+  return cookies.access_token || null;
+}
+```
+
+If no valid token is found, the client connects in an **anonymous** mode. Anonymous clients can still subscribe to payment rooms (see below) but they do not join an admin room and will not receive activity notifications.
+
+## Admin Room Joining
+
+On connection, if the extracted JWT is valid and its payload contains an integer `id`, the socket automatically joins the room `admin:${adminId}`.
+
+```typescript src/realtime/realtime.gateway.ts (handleConnection)
+handleConnection(client: Socket) {
+  const token = this.extractAccessToken(client);
+  if (token) {
+    const payload = this.jwtService.verify(token, {
+      secret: process.env.JWT_ACCESS_SECRET!,
+    });
+    const adminId = Number(payload?.id);
+    if (Number.isInteger(adminId)) {
+      client.join(`admin:${adminId}`);
+      client.data.adminId = adminId;
+    }
+  }
+}
+```
+
+This happens transparently — the admin portal does not need to emit a join event. As soon as the admin's browser establishes the socket connection with a valid cookie, that admin's socket is listening on their personal room and will begin receiving `activity_notification` events.
+
+## Client Events (Client → Server)
+
+### `subscribe_payment`
+
+Emitted by a client that wants to monitor the payment status of a specific voucher. The client joins the room `payment_${voucherId}` and will receive `payment_status` events for that voucher.
+
+**Payload:** `voucherId` — a string or number identifying the voucher.
+
+```javascript Client example
+socket.emit('subscribe_payment', '42');
+// Client is now in room payment_42
+```
+
+<Info>
+  The mobile app emits `subscribe_payment` immediately after generating a KuickPay invoice so the payment confirmation screen can update in real time without polling.
+</Info>
+
+## Server Events (Server → Client)
+
+### `payment_status`
+
+Emitted to the `payment_${voucherId}` room after a KuickPay `bill-payment` webhook is successfully processed. Any client that previously called `subscribe_payment` for this voucher will receive the event.
+
+**Payload:**
+
+<ResponseField name="voucherId" type="string | number">
+  The voucher's database ID.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  The new payment status — always `'PAID'` when emitted by the KuickPay webhook handler.
+</ResponseField>
+
+<ResponseField name="timestamp" type="string">
+  ISO 8601 timestamp of when the event was emitted (server time).
+</ResponseField>
+
+<ResponseField name="amount" type="number">
+  Amount paid in rupees.
+</ResponseField>
+
+<ResponseField name="transactionId" type="string">
+  KuickPay's `tran_auth_id` — the unique transaction reference.
+</ResponseField>
+
+```json Example payment_status payload
+{
+  "voucherId": 42,
+  "status": "PAID",
+  "timestamp": "2025-07-10T14:30:22.000Z",
+  "amount": 2500,
+  "transactionId": "KP987654"
+}
+```
+
+The event is emitted inside `RealtimeGateway.emitPaymentUpdate`, which is called from `PaymentService.triggerNotifications` after the database transaction commits:
+
+```typescript src/realtime/realtime.gateway.ts
+emitPaymentUpdate(voucherId: string | number, status: string, additionalData: any = {}) {
+  this.server.to(`payment_${voucherId}`).emit('payment_status', {
+    voucherId,
+    status,
+    ...additionalData,
+    timestamp: new Date().toISOString(),
+  });
+}
+```
+
+---
+
+### `activity_notification`
+
+Emitted to an admin's personal room (`admin:${adminId}`) whenever an activity notification is created for that admin. The payload structure mirrors the `ActivityNotification` database model.
+
+**Payload:**
+
+<ResponseField name="module" type="string">
+  The PSC module that generated the event (e.g. `'ROOMS'`, `'HALLS'`, `'ACCOUNTS'`).
+</ResponseField>
+
+<ResponseField name="eventType" type="string">
+  A string describing the action — e.g. `'created'`, `'cancellation_requested'`, `'cancelled'`, `'payment_recorded'`.
+</ResponseField>
+
+<ResponseField name="title" type="string">
+  Short human-readable title shown in the admin portal notification panel.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Full descriptive message including member name, resource label, and action details.
+</ResponseField>
+
+<ResponseField name="deepLink" type="string">
+  Frontend route the admin can navigate to for the affected record (e.g. `/bookings/room/123`).
+</ResponseField>
+
+<ResponseField name="entityType" type="string">
+  The type of the affected entity (e.g. `'RoomBooking'`).
+</ResponseField>
+
+<ResponseField name="entityId" type="string">
+  String-cast ID of the affected entity.
+</ResponseField>
+
+<ResponseField name="actorName" type="string">
+  Name of the member or admin who triggered the event.
+</ResponseField>
+
+<ResponseField name="metadata" type="object">
+  Arbitrary key-value pairs for additional context (dates, amounts, etc.).
+</ResponseField>
+
+```json Example activity_notification payload
+{
+  "module": "HALLS",
+  "eventType": "cancellation_requested",
+  "title": "Cancellation requested - HALLS",
+  "message": "Ahmed Ali has requested cancellation for Hall A on 2025-07-15.",
+  "deepLink": "/bookings/hall/88",
+  "entityType": "HallBooking",
+  "entityId": "88",
+  "actorName": "Ahmed Ali",
+  "metadata": {
+    "bookingDate": "2025-07-15",
+    "amount": 15000
+  }
+}
+```
+
+`activity_notification` events are delivered only to admins who have permission for the relevant module (`SUPER_ADMIN` receives all; `ADMIN` only receives events for modules present in their `permissions` object).
+
+## JavaScript Client Example
+
+The following example shows how to connect to the real-time gateway from a browser or Node.js client using `socket.io-client`.
+
+<Tabs>
+  <Tab title="Web (cookie auth)">
+    When connecting from the admin portal, the browser automatically sends the `access_token` cookie. No explicit auth configuration is needed — just set `withCredentials: true`.
+
+    ```javascript Admin portal connection
+    import { io } from 'socket.io-client';
+
+    const socket = io('https://admin.peshawarservicesclub.com', {
+      namespace: '/realtime',  // or set the path in the URL directly
+      withCredentials: true,   // sends the access_token cookie
+    });
+
+    // Listen for activity notifications (admins only)
+    socket.on('activity_notification', (payload) => {
+      console.log('New activity:', payload.title, payload.deepLink);
+    });
+
+    socket.on('connect', () => {
+      console.log('Connected to /realtime, socket id:', socket.id);
+    });
+    ```
+  </Tab>
+  <Tab title="Mobile / Bearer token">
+    Mobile clients or custom web clients that cannot rely on cookies pass the JWT directly in the handshake auth object.
+
+    ```javascript Bearer token connection
+    import { io } from 'socket.io-client';
+
+    const accessToken = '<jwt_access_token>';
+
+    const socket = io('https://admin.peshawarservicesclub.com/realtime', {
+      auth: { token: accessToken },
+      withCredentials: true,
+    });
+
+    socket.on('connect', () => {
+      console.log('Connected');
+    });
+    ```
+  </Tab>
+  <Tab title="Payment subscription">
+    After generating an invoice, subscribe to the voucher's payment room to receive a live confirmation event.
+
+    ```javascript Payment subscription
+    import { io } from 'socket.io-client';
+
+    const socket = io('https://admin.peshawarservicesclub.com/realtime', {
+      auth: { token: accessToken },
+    });
+
+    const voucherId = '42'; // received from POST /api/payment/generate/invoice/*
+
+    socket.on('connect', () => {
+      // Subscribe to payment updates for this specific voucher
+      socket.emit('subscribe_payment', voucherId);
+    });
+
+    // Fires when KuickPay confirms payment
+    socket.on('payment_status', (data) => {
+      console.log(`Voucher ${data.voucherId} is now ${data.status}`);
+      console.log(`Amount: Rs. ${data.amount}, Ref: ${data.transactionId}`);
+      // Navigate to payment success screen
+    });
+    ```
+  </Tab>
+</Tabs>
+
+## Module Registration
+
+`RealtimeModule` imports `JwtModule` (with an empty registration — secrets are read directly from `process.env` inside `handleConnection`) and exports `RealtimeGateway` so that `PaymentService` and `ActivityNotificationsService` can inject it.
+
+```typescript src/realtime/realtime.module.ts
+@Module({
+  imports: [JwtModule.register({})],
+  providers: [RealtimeGateway],
+  exports: [RealtimeGateway],
+})
+export class RealtimeModule {}
+```
+
+Any module that needs to emit real-time events imports `RealtimeModule` and injects `RealtimeGateway` into its service constructor.
+
+## Room Naming Reference
+
+| Room Pattern | Joined By | Receives |
+|---|---|---|
+| `admin:${adminId}` | Auto-joined on connection (JWT required) | `activity_notification` |
+| `payment_${voucherId}` | Client emits `subscribe_payment` | `payment_status` |

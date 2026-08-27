@@ -1,0 +1,384 @@
+---
+title: "Member Authentication API — OTP Login & Sessions"
+sidebarTitle: "Member Auth"
+description: "OTP-based email authentication for PSC club members, covering the full send→verify flow, single-device session enforcement, and FCM token rotation."
+---
+
+Club members authenticate using a two-step OTP flow rather than a password. A member requests a one-time PIN to their registered email address, then exchanges that PIN (together with their `memberID` and optional FCM push token) for a session. The server issues the same dual-cookie JWT pair used by admin sessions — `access_token` (12 hours) and `refresh_token` (30 days) — for web clients, or a bare JSON token pair for mobile clients. Because each login regenerates a `sessionToken` UUID stored in the database, the system enforces **single-device sessions** automatically: logging in on a second device silently invalidates the first.
+
+<Info>
+  **Base URL** — `https://admin.peshawarservicesclub.com/api` (production) or `http://localhost:3000/api` (local dev). Set `Client-Type: web` for cookie-based sessions (admin portal / web) or `Client-Type: mobile` to receive tokens in the JSON body instead.
+</Info>
+
+---
+
+## OTP Login Flow
+
+The complete member login sequence requires exactly two HTTP requests.
+
+<Steps>
+  <Step title="Request an OTP">
+    `POST /api/auth/sendOTP/member` with `{ "memberID": "M-0001" }`.
+
+    The server looks up the member, checks they are not blocked, generates a 4-digit PIN, stores it alongside a 1-hour expiry in the `member` table, and emails it to the member's registered address.
+  </Step>
+  <Step title="Verify the OTP and log in">
+    `POST /api/auth/login/member` with `{ "memberID": "M-0001", "otp": "7834", "fcmToken": "..." }`.
+
+    The server matches the OTP, checks it has not expired, generates a fresh `sessionToken` UUID (invalidating any previous session), stores the `fcmToken` and `sessionToken` in the database, and issues JWTs.
+  </Step>
+  <Step title="Use the session">
+    Include the cookies (web) or `Authorization: Bearer <access_token>` header (mobile) on every subsequent request. Call `GET /api/auth/user-who` to hydrate the client session context.
+  </Step>
+</Steps>
+
+---
+
+## Endpoints
+
+### POST /api/auth/sendOTP/member
+
+Sends a 4-digit OTP to the member's registered email. The OTP is valid for **1 hour** and is stored in the `member` table fields `otp` (integer) and `otpExpiry` (datetime).
+
+<Warning>
+  **Rate limit:** 3 requests per 60 seconds, keyed on the `memberID` in the request body. Exceeding the limit returns `429 Too Many Requests` with the message `Too many attempts on /api/auth/sendOTP/member. Please try again after 60 seconds.`
+</Warning>
+
+**Blocked member check:** If the member's `Status` field equals `"blocked"`, the server immediately throws `401 Unauthorized` with the message `Your Account Status is <Actual_Status> -- Please contact PSC for queries`. The `Actual_Status` field holds the human-readable status label stored in the database (`MemberStatus` enum).
+
+**Request body**
+
+<ParamField body="memberID" type="string" required>
+  The member's unique `Membership_No` as stored in the database (e.g. `"M-00123"`). This field is used as the rate-limit key, so the exact string must match the database record.
+</ParamField>
+
+**Responses**
+
+<ResponseField name="(mailer result)" type="object">
+  Returns the result from the internal `MailerService.sendMail()` call. The shape is determined by the underlying SMTP transport but will contain a truthy success indicator on delivery.
+</ResponseField>
+
+<Tabs>
+  <Tab title="Success (200)">
+    ```json
+    { "accepted": ["member@example.com"], "messageId": "<...@psc.com>" }
+    ```
+  </Tab>
+  <Tab title="Blocked (401)">
+    ```json
+    { "statusCode": 401, "message": "Your Account Status is SUSPENDED -- Please contact PSC for queries" }
+    ```
+  </Tab>
+  <Tab title="Not found (400)">
+    ```json
+    { "statusCode": 400, "message": "member not found" }
+    ```
+  </Tab>
+  <Tab title="Rate limited (429)">
+    ```json
+    { "statusCode": 429, "message": "Too many attempts on /api/auth/sendOTP/member. Please try again after 60 seconds." }
+    ```
+  </Tab>
+</Tabs>
+
+<CodeGroup>
+```bash cURL
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/sendOTP/member \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: mobile" \
+  -d '{"memberID": "M-00123"}'
+```
+
+```ts TypeScript (React Native)
+const response = await axios.post(
+  "https://admin.peshawarservicesclub.com/api/auth/sendOTP/member",
+  { memberID: "M-00123" },
+  { headers: { "Content-Type": "application/json", "Client-Type": "mobile" } }
+);
+```
+</CodeGroup>
+
+---
+
+### POST /api/auth/login/member
+
+Validates the OTP and authenticates the member. On success the server:
+
+1. Verifies the OTP matches the value stored against the `memberID`.
+2. Checks `otpExpiry` — if the current time is past the expiry a `406 Not Acceptable` error is returned.
+3. Generates a new `sessionToken` UUID via `crypto.randomUUID()`.
+4. Persists `FCMToken`, `sessionToken` to the `member` row and clears `otp` / `otpExpiry`.
+5. Signs an `access_token` (12 h) and a `refresh_token` (30 d) containing `{ id: Membership_No, name, email, status, FCMToken, sessionToken }`.
+6. Delivers the tokens as httpOnly cookies (web) or JSON body (mobile).
+
+<Warning>
+  **Rate limit:** 5 requests per 60 seconds, keyed on the `memberID` field. This limit is separate from the `sendOTP` limit so that brute-force OTP guessing is throttled independently.
+</Warning>
+
+**Request body**
+
+<ParamField body="memberID" type="string" required>
+  The member's `Membership_No`.
+</ParamField>
+
+<ParamField body="otp" type="string" required>
+  The 4-digit OTP received by email. Sent as a string; the server casts it to `Number` before comparison.
+</ParamField>
+
+<ParamField body="fcmToken" type="string">
+  The Firebase Cloud Messaging device token for push notifications. Stored to the member record and embedded in the issued JWTs. Pass an empty string or omit if not applicable (e.g. web client).
+</ParamField>
+
+**Responses**
+
+<Tabs>
+  <Tab title="Web (cookie)">
+    Two `Set-Cookie` headers are added to the response (`access_token`, `refresh_token`), both `httpOnly`. The JSON body is:
+
+    <ResponseField name="message" type="string">
+      `"Login successful"`
+    </ResponseField>
+  </Tab>
+  <Tab title="Mobile (bearer)">
+    <ResponseField name="access_token" type="string">
+      Signed JWT, valid for 12 hours. Contains `{ id, name, email, status, FCMToken, sessionToken }`.
+    </ResponseField>
+    <ResponseField name="refresh_token" type="string">
+      Signed JWT, valid for 30 days. Same payload as access token.
+    </ResponseField>
+  </Tab>
+</Tabs>
+
+<CodeGroup>
+```bash cURL (web — stores cookies)
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/login/member \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  -c member_cookies.txt \
+  -d '{"memberID": "M-00123", "otp": "7834", "fcmToken": ""}'
+```
+
+```bash cURL (mobile — returns JSON tokens)
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/login/member \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: mobile" \
+  -d '{"memberID": "M-00123", "otp": "7834", "fcmToken": "fcm_device_token_xyz"}'
+```
+
+```ts TypeScript (React Native)
+const { data } = await axios.post(
+  "https://admin.peshawarservicesclub.com/api/auth/login/member",
+  {
+    memberID: "M-00123",
+    otp: "7834",
+    fcmToken: await messaging().getToken(),
+  },
+  { headers: { "Content-Type": "application/json", "Client-Type": "mobile" } }
+);
+// data → { access_token: "eyJ...", refresh_token: "eyJ..." }
+```
+
+```ts TypeScript (web — cookie mode)
+await axios.post(
+  "https://admin.peshawarservicesclub.com/api/auth/login/member",
+  { memberID: "M-00123", otp: "7834", fcmToken: "" },
+  {
+    withCredentials: true,
+    headers: { "Content-Type": "application/json", "Client-Type": "web" },
+  }
+);
+// Cookies set automatically by the browser
+```
+</CodeGroup>
+
+---
+
+## Client-Type Header: Web vs Mobile
+
+The `Client-Type` request header controls how tokens are delivered throughout the entire auth flow. It must be set on every request that produces or consumes tokens.
+
+| `Client-Type` value | Token delivery | Cookie behaviour |
+|---|---|---|
+| `web` (default) | Tokens written as `httpOnly` cookies | `secure: true` in production, `sameSite: strict` (admin) / `sameSite: true` (member) |
+| `mobile` | Tokens returned in the JSON response body | No cookies set or cleared |
+
+<Tip>
+  The admin portal (`admin-portal/config/apis.ts`) always sends `Client-Type: web` and `withCredentials: true`. Mobile apps should send `Client-Type: mobile` and store the returned tokens in secure on-device storage, then attach `Authorization: Bearer <access_token>` to subsequent requests.
+</Tip>
+
+---
+
+## Single-Device Session Enforcement
+
+PSC ERP enforces a **one active session per member** policy using a `sessionToken` UUID. Here is how it works end-to-end:
+
+1. **At login** — `loginMember()` calls `crypto.randomUUID()` to generate a new `sessionToken`. This value is written to `member.sessionToken` in the database and embedded in both JWTs.
+
+2. **On every `GET /api/auth/user-who` call** — the server reads `sessionToken` from the JWT and fetches the current value from the database via `checkActive()`. If the two values differ, the session is rejected.
+
+3. **Second device login** — when the member logs in on a new device, step 1 overwrites `member.sessionToken` in the database. The first device's JWT still contains the old `sessionToken`, so its next `userWho` call will return:
+
+```json Session expired error
+{
+  "statusCode": 403,
+  "error": "SESSION_EXPIRED",
+  "message": "Your account has been logged in from another device."
+}
+```
+
+The mobile app should intercept this specific `error: "SESSION_EXPIRED"` response and redirect the user to the login screen.
+
+```ts TypeScript — handling SESSION_EXPIRED in an Axios interceptor
+axios.interceptors.response.use(
+  (res) => res,
+  async (error) => {
+    if (
+      error.response?.status === 403 &&
+      error.response?.data?.error === "SESSION_EXPIRED"
+    ) {
+      // Clear stored tokens and redirect to login
+      await SecureStore.deleteItemAsync("access_token");
+      await SecureStore.deleteItemAsync("refresh_token");
+      router.replace("/login");
+    }
+    return Promise.reject(error);
+  }
+);
+```
+
+<Note>
+  FCM token rotation by Firebase on the **same device** does **not** trigger this error. The `sessionToken` in the JWT remains valid; only the `FCMToken` is silently updated (see below).
+</Note>
+
+---
+
+## FCM Token Silent Rotation
+
+Firebase periodically rotates push tokens on a device without any user action. To keep push notifications working without forcing re-authentication, the `GET /api/auth/user-who` endpoint accepts an optional `fcmToken` query parameter.
+
+**How it works:**
+
+1. The mobile app passes `?fcmToken=<new_firebase_token>` to every `userWho` call.
+2. The server compares the query value to `member.FCMToken` in the database.
+3. If they differ, `updateFCMToken()` updates the database record silently — no error, no re-login.
+4. The response `FCMToken` field reflects the current (possibly just-updated) token.
+
+```ts TypeScript — always passing FCM token on session check
+const fcmToken = await messaging().getToken(); // may return a rotated token
+
+const { data } = await axios.get(
+  `https://admin.peshawarservicesclub.com/api/auth/user-who?fcmToken=${fcmToken}`,
+  {
+    headers: {
+      Authorization: `Bearer ${storedAccessToken}`,
+      "Client-Type": "mobile",
+    },
+  }
+);
+// data.FCMToken is guaranteed to be up-to-date in both DB and response
+```
+
+<Warning>
+  FCM token rotation only works while the JWT `sessionToken` is still valid (i.e. the member has not logged in from another device). If the session has been displaced, the `SESSION_EXPIRED` check fires before the FCM update is reached.
+</Warning>
+
+---
+
+## Member Status Rules
+
+The `member.Status` string field (distinct from `member.Actual_Status`, which is a `MemberStatus` enum) controls whether a member can log in:
+
+| `Status` value | `sendOTP` | `login/member` | `user-who` |
+|---|---|---|---|
+| `"active"` | ✅ Allowed | ✅ Allowed | ✅ Allowed |
+| `"deactivated"` | ✅ Allowed | ✅ Allowed | ✅ Allowed (checkActive matches both) |
+| `"blocked"` | ❌ `401 Unauthorized` | ❌ OTP won't exist (was never sent) | ❌ `403 Forbidden` (checkActive returns null) |
+
+<Note>
+  The `checkActive()` query used by `user-who` matches `Status IN ('active', 'deactivated')`. A blocked member who somehow holds a valid JWT from before they were blocked will be rejected on the first `userWho` call after the status change.
+</Note>
+
+---
+
+## Complete Flow Examples
+
+<Tabs>
+  <Tab title="Web (cookie) flow">
+    ```bash Step 1 — Request OTP
+    curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/sendOTP/member \
+      -H "Content-Type: application/json" \
+      -H "Client-Type: web" \
+      -d '{"memberID": "M-00123"}'
+    # → { "accepted": ["member@psc.com"], ... }
+    ```
+
+    ```bash Step 2 — Verify OTP and log in (cookies stored by -c flag)
+    curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/login/member \
+      -H "Content-Type: application/json" \
+      -H "Client-Type: web" \
+      -c member_cookies.txt \
+      -d '{"memberID": "M-00123", "otp": "7834", "fcmToken": ""}'
+    # → { "message": "Login successful" }
+    # Set-Cookie: access_token=eyJ...; HttpOnly; SameSite=Strict; Max-Age=43200
+    # Set-Cookie: refresh_token=eyJ...; HttpOnly; SameSite=Strict; Max-Age=2592000
+    ```
+
+    ```bash Step 3 — Check session
+    curl -s https://admin.peshawarservicesclub.com/api/auth/user-who \
+      -H "Client-Type: web" \
+      -b member_cookies.txt
+    # → { "id": "M-00123", "name": "John Doe", "role": "member", "FCMToken": null, "permissions": {} }
+    ```
+  </Tab>
+  <Tab title="Mobile (bearer) flow">
+    ```bash Step 1 — Request OTP
+    curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/sendOTP/member \
+      -H "Content-Type: application/json" \
+      -H "Client-Type: mobile" \
+      -d '{"memberID": "M-00123"}'
+    # → { "accepted": ["member@psc.com"], ... }
+    ```
+
+    ```bash Step 2 — Verify OTP (returns token JSON — no cookies)
+    curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/login/member \
+      -H "Content-Type: application/json" \
+      -H "Client-Type: mobile" \
+      -d '{"memberID": "M-00123", "otp": "7834", "fcmToken": "fcm_abc_xyz"}'
+    # → { "access_token": "eyJ...", "refresh_token": "eyJ..." }
+    ```
+
+    ```bash Step 3 — Check session (pass latest FCM token for silent rotation)
+    ACCESS="eyJ..."
+    FCM="fcm_abc_xyz"
+    curl -s \
+      "https://admin.peshawarservicesclub.com/api/auth/user-who?fcmToken=${FCM}" \
+      -H "Authorization: Bearer ${ACCESS}" \
+      -H "Client-Type: mobile"
+    # → { "id": "M-00123", "name": "John Doe", "FCMToken": "fcm_abc_xyz", "role": "member", ... }
+    ```
+
+    ```bash Step 4 — Refresh tokens when access_token expires
+    REFRESH="eyJ..."
+    curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/refresh-tokens \
+      -H "Authorization: Bearer ${REFRESH}" \
+      -H "Client-Type: mobile"
+    # → { "access_token": "eyJ...(new)", "refresh_token": "eyJ...(new)" }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Error Reference
+
+| Status | Endpoint | Cause |
+|---|---|---|
+| `400 Bad Request` | `sendOTP` | `memberID` not found in database |
+| `401 Unauthorized` | `sendOTP` | Member `Status` equals `"blocked"` |
+| `403 Forbidden` | `user-who` | Member not active (checkActive returns null) |
+| `403 Forbidden` | `user-who` | `SESSION_EXPIRED` — JWT `sessionToken` differs from database value |
+| `406 Not Acceptable` | `login/member` | OTP does not match the stored value |
+| `406 Not Acceptable` | `login/member` | OTP has expired (past the 1-hour `otpExpiry`) |
+| `429 Too Many Requests` | `sendOTP` | 3 requests per 60 s rate limit exceeded |
+| `429 Too Many Requests` | `login/member` | 5 requests per 60 s rate limit exceeded |
+| `500 Internal Server Error` | `login/member` | Authenticated result falsy (unexpected DB state) |

@@ -1,0 +1,360 @@
+---
+title: "Booking Management — Rooms, Halls, Lawns, and Photoshoot"
+sidebarTitle: "Bookings"
+description: "End-to-end guide to creating, updating, closing, and cancelling bookings across all four PSC facility types, including payment statuses, vouchers, and local-sync APIs."
+---
+
+The Bookings module is the operational heart of PSC ERP. It handles four distinct facility categories — **Room**, **Hall**, **Lawn**, and **Photoshoot** — each with its own set of database tables, business rules, and lifecycle states. All booking endpoints live under `/api/booking` and enforce per-module permission checks (e.g., "Room Bookings", "Hall Bookings") so that admins only see the facilities they are authorised to manage.
+
+## Facility Types
+
+<CardGroup cols={2}>
+  <Card title="Room Bookings" icon="bed">
+    Multi-night guest-room stays. Supports multiple rooms per booking (`RoomOnBooking` junction). Price is locked at booking time and stored in `priceAtBooking`.
+  </Card>
+  <Card title="Hall Bookings" icon="building">
+    Event hall reservations with per-day date-wise slots (Morning / Evening / Night). `bookingDetails` JSON stores the detailed slot schedule.
+  </Card>
+  <Card title="Lawn Bookings" icon="leaf">
+    Outdoor lawn events with capacity limits (`minGuests`, `maxGuests`). Also uses date-wise `bookingDetails` JSON with time slots.
+  </Card>
+  <Card title="Photoshoot Bookings" icon="camera">
+    Time-bounded photography sessions with `startTime` / `endTime`. Supports bride and groom names for wedding shoots.
+  </Card>
+</CardGroup>
+
+## Booking Lifecycle
+
+Every booking passes through a defined lifecycle tracked by boolean flags (`isConfirmed`, `isCancelled`, `isClosed`) and an associated `CancellationRequest` table.
+
+```
+Created (active)
+    │
+    ├─── Admin closes booking ──────────────────▶  isClosed = true
+    │
+    ├─── Member / Admin requests cancellation ─▶  CancellationRequest (PENDING)
+    │         │
+    │         ├─── Admin APPROVES ─────────────▶  isCancelled = true
+    │         └─── Admin REJECTS ─────────────▶  Back to active
+    │
+    └─── Payment updates ───────────────────────▶  paymentStatus changes
+```
+
+<Note>
+  `isConfirmed` is set to `true` once an admin reviews and confirms a booking. It does not gate any workflow state — it is informational.
+</Note>
+
+## PaymentStatus Enum
+
+All four booking models share the `PaymentStatus` enum from `schema.prisma`.
+
+| Value | Meaning |
+|-------|---------|
+| `UNPAID` | No payment received yet |
+| `HALF_PAID` | Partial payment received — balance pending |
+| `PAID` | Fully settled |
+| `TO_BILL` | Charges to be added to the member's monthly bill |
+| `ADVANCE_PAYMENT` | Advance collected before the event date |
+
+## BookingOpt (Time Slot) Enum
+
+Hall, Lawn, and Photoshoot bookings use the `BookingOpt` enum for time slots:
+
+| Value | Description |
+|-------|-------------|
+| `MORNING` | Morning session |
+| `EVENING` | Evening session |
+| `NIGHT` | Night session |
+| `DAY` | Full-day booking |
+
+## Create a Booking
+
+**Endpoint:** `POST /api/booking/create/booking`
+
+The `category` field routes the request to the correct service method (`cBookingRoom`, `cBookingHall`, `cBookingLawn`, `cBookingPhotoshoot`). Permission is checked dynamically per category.
+
+```typescript
+export const createBooking = async (data: any) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/booking/create/booking",
+    data,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+**Request body (Room example):**
+
+```json
+{
+  "category": "Room",
+  "membershipNo": "PSC-001",
+  "roomIds": [3, 5],
+  "checkIn": "2025-08-10",
+  "checkOut": "2025-08-13",
+  "pricingType": "member",
+  "paymentMode": "CASH",
+  "paymentStatus": "UNPAID",
+  "numberOfAdults": 2,
+  "numberOfChildren": 1,
+  "specialRequests": "Ground floor preferred"
+}
+```
+
+**Request body (Hall example):**
+
+```json
+{
+  "category": "Hall",
+  "membershipNo": "PSC-042",
+  "hallId": 2,
+  "bookingDate": "2025-09-01",
+  "endDate": "2025-09-01",
+  "eventType": "Wedding",
+  "bookingTime": "NIGHT",
+  "numberOfGuests": 350,
+  "pricingType": "member",
+  "paymentMode": "CASH",
+  "paymentStatus": "HALF_PAID",
+  "paidAmount": 50000
+}
+```
+
+After creation, an **activity notification** is broadcast to all admin recipients via `ActivityNotificationsService`.
+
+## Update a Booking
+
+**Endpoint:** `PATCH /api/booking/update/booking`
+
+Updates the booking record. Requires `update` permission for the booking's module. The `category` field must be included to route correctly.
+
+```typescript
+export const updateBooking = async (data: any) => {
+  const response = await axios.patch(
+    "https://admin.peshawarservicesclub.com/api/booking/update/booking",
+    data,
+    { withCredentials: true }
+  );
+  return response;
+};
+```
+
+A payment-only update (changing `paymentStatus`, `paidAmount`, `pendingAmount` without touching dates or rooms) can be sent to `PATCH /api/booking/update/payment`.
+
+## Retrieve Bookings
+
+Four separate list endpoints return bookings by state. All accept the same query parameters.
+
+<Tabs>
+  <Tab title="Active">
+    `GET /api/booking/get/bookings/all?bookingsFor={type}`
+
+    Returns bookings where `isCancelled = false` and `isClosed = false`.
+  </Tab>
+  <Tab title="Cancelled">
+    `GET /api/booking/get/bookings/cancelled?bookingsFor={type}`
+
+    Returns bookings where `isCancelled = true`.
+  </Tab>
+  <Tab title="Cancellation Requests">
+    `GET /api/booking/get/bookings/cancellation-requests?bookingsFor={type}`
+
+    Returns open `CancellationRequest` records with status `PENDING`.
+  </Tab>
+  <Tab title="Closed">
+    `GET /api/booking/get/bookings/closed?bookingsFor={type}`
+
+    Returns bookings where `isClosed = true`.
+  </Tab>
+</Tabs>
+
+**`bookingsFor` values:** `rooms` · `halls` · `lawns` · `photoshoots`
+
+**Shared query parameters:**
+
+<ParamField query="bookingsFor" type="string" required>
+  Facility type: `rooms`, `halls`, `lawns`, or `photoshoots`.
+</ParamField>
+<ParamField query="page" type="number" default="1">
+  Page number.
+</ParamField>
+<ParamField query="limit" type="number" default="20">
+  Records per page.
+</ParamField>
+<ParamField query="membershipNo" type="string">
+  Filter by member's `Membership_No`.
+</ParamField>
+<ParamField query="bookingId" type="number">
+  Filter by specific booking ID.
+</ParamField>
+<ParamField query="fromDate" type="string">
+  ISO date — filter bookings created on or after this date.
+</ParamField>
+<ParamField query="toDate" type="string">
+  ISO date — filter bookings created on or before this date.
+</ParamField>
+<ParamField query="checkIn" type="string">
+  Filter by check-in date (rooms).
+</ParamField>
+<ParamField query="checkOut" type="string">
+  Filter by check-out date (rooms).
+</ParamField>
+<ParamField query="paymentStatus" type="string">
+  Filter by `PaymentStatus` value. Omit or use `ALL` to skip filtering.
+</ParamField>
+
+## Close a Booking
+
+Closing a booking marks it as completed (`isClosed = true`). An optional refund payload can be supplied if money needs to be returned to the member.
+
+**Endpoint:** `POST /api/booking/close/booking?bookingFor={type}&bookID={id}`
+
+```typescript
+export const closeBooking = async (bookingFor, bookID, refundPayload?) => {
+  const response = await axios.post(
+    `https://admin.peshawarservicesclub.com/api/booking/close/booking?bookingFor=${bookingFor}&bookID=${bookID}`,
+    refundPayload || {},
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+**Refund payload (optional):**
+
+```json
+{
+  "refund": true,
+  "paymentMode": "CASH",
+  "transaction_id": "TXN-998877",
+  "bank_name": "HBL",
+  "paid_at": "2025-08-14T10:30:00Z"
+}
+```
+
+## Cancellation Request Workflow
+
+<Steps>
+  <Step title="Member or admin initiates request">
+    `POST /api/booking/cancelReqBooking?bookingFor={type}&bookID={id}&reason={text}`
+
+    - A **member** can cancel their own booking (ownership is verified).
+    - An **admin** can cancel any booking if they have the `delete` action permission for the module.
+    - A `CancellationRequest` record is created with `status: PENDING`.
+    - An activity notification is sent to all admins with the `cancellation_requested` event type.
+  </Step>
+  <Step title="Admin reviews the request">
+    The Cancellation Requests tab in the portal lists all pending requests with the member's reason.
+  </Step>
+  <Step title="Admin approves or rejects">
+    `PATCH /api/booking/updateCancellationReq?bookingFor={type}&bookID={id}&status={APPROVED|REJECTED}&remarks={text}`
+
+    - **APPROVED** → `isCancelled = true`; a `cancelled` activity notification is fired.
+    - **REJECTED** → Booking returns to active; `CancellationRequest.status = REJECTED`.
+  </Step>
+</Steps>
+
+```typescript
+// Initiate cancellation request
+export const cancelReqBooking = async (bookingFor, bookID, reason?) => {
+  const response = await axios.post(
+    `https://admin.peshawarservicesclub.com/api/booking/cancelReqBooking?bookingFor=${bookingFor}&bookID=${bookID}${reason ? `&reason=${encodeURIComponent(reason)}` : ""}`,
+    {},
+    { withCredentials: true }
+  );
+  return response;
+};
+
+// Approve or reject
+export const updateCancellationReq = async (bookingFor, bookID, status, remarks?) => {
+  const response = await axios.patch(
+    `https://admin.peshawarservicesclub.com/api/booking/updateCancellationReq?bookingFor=${bookingFor}&bookID=${bookID}&status=${status}${remarks ? `&remarks=${encodeURIComponent(remarks)}` : ""}`,
+    {},
+    { withCredentials: true }
+  );
+  return response;
+};
+```
+
+## Payment Vouchers
+
+Each booking can have one or more `PaymentVoucher` records that track individual payment transactions.
+
+**Retrieve vouchers:** `GET /api/booking/voucher?bookingId={id}&bookingType={type}`
+
+**Update voucher status:** `PATCH /api/booking/voucher/update-status`
+
+```json
+{ "voucherId": 88, "status": "CONFIRMED" }
+```
+
+Voucher statuses (`VoucherStatus`): `PENDING` → `CONFIRMED` | `CANCELLED` | `EXPIRED`
+
+Voucher types (`VoucherType`): `FULL_PAYMENT` · `HALF_PAYMENT` · `REFUND` · `ADJUSTMENT` · `ADVANCE_PAYMENT` · `TO_BILL`
+
+Payment channels (`Channel`): `ADMIN_PORTAL` · `KUICKPAY`
+
+## Booking Lock
+
+The lock endpoint freezes the booking system, preventing new bookings during system maintenance or financial close.
+
+**Endpoint:** `GET /api/booking/lock`
+
+Requires the **Bookings** module with `update` action permission.
+
+## Sync APIs for Local Systems
+
+PSC operates an on-premises local management system that needs to stay in sync with the cloud database. The following unauthenticated endpoints expose the latest unsynced booking records for each facility type:
+
+| Endpoint | Facility |
+|----------|---------|
+| `GET /api/booking/sync/guest-rooms` | Room bookings |
+| `GET /api/booking/sync/affiliated-rooms` | Affiliated club room bookings |
+| `GET /api/booking/sync/halls` | Hall bookings |
+| `GET /api/booking/sync/lawns` | Lawn bookings |
+| `GET /api/booking/sync/photoshoots` | Photoshoot bookings |
+
+After processing, the local system posts results back:
+
+**Endpoint:** `POST /api/booking/sync/response`
+
+```json
+{
+  "results": [
+    {
+      "booking_type": "ROOM",
+      "booking_id": 512,
+      "local_sync_id": "LOCAL-20250801-001",
+      "local_sync_status": 1,
+      "local_sync_message": "Synced successfully"
+    }
+  ]
+}
+```
+
+The backend updates `local_sync`, `local_sync_id`, `local_sync_status`, and `local_sync_message` on the booking record.
+
+<Warning>
+  Sync endpoints are currently public (no JWT guard) to allow the local system to call them without credentials. Restrict access at the network level in production.
+</Warning>
+
+## Endpoint Summary
+
+| Method | Path | Permission | Purpose |
+|--------|------|-----------|---------|
+| `POST` | `/booking/create/booking` | Per-category create | Create booking |
+| `PATCH` | `/booking/update/booking` | Per-category update | Update booking |
+| `PATCH` | `/booking/update/payment` | Per-category update | Payment-only update |
+| `GET` | `/booking/get/bookings/all` | Per-category read | Active bookings list |
+| `GET` | `/booking/get/bookings/cancelled` | Per-category read | Cancelled bookings list |
+| `GET` | `/booking/get/bookings/cancellation-requests` | Per-category read | Pending cancellation requests |
+| `GET` | `/booking/get/bookings/closed` | Per-category read | Closed bookings list |
+| `POST` | `/booking/close/booking` | Per-category update | Close a booking |
+| `POST` | `/booking/cancelReqBooking` | Per-category delete | Request cancellation |
+| `PATCH` | `/booking/updateCancellationReq` | Per-category update | Approve / reject request |
+| `GET` | `/booking/voucher` | JWT | Get booking vouchers |
+| `PATCH` | `/booking/voucher/update-status` | Bookings — update | Update voucher status |
+| `GET` | `/booking/lock` | Bookings — update | Lock the booking system |
+| `GET` | `/booking/sync/*` | Public | Local system sync |
+| `POST` | `/booking/sync/response` | Public | Report sync results |

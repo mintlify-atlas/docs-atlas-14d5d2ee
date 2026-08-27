@@ -1,0 +1,186 @@
+---
+title: "Cloudinary Image Hosting and Upload Integration"
+sidebarTitle: "Cloudinary"
+description: "How PSC ERP configures Cloudinary, deduplicates uploads with MD5 hashing, and stores image URLs as JSON arrays on facility and affiliated club models."
+---
+
+PSC ERP uses **Cloudinary** as its cloud image store for all facility photography. Room types, banquet halls, lawns, photoshoot packages, affiliated clubs, and CMS content (events, news, galleries) all persist their images as Cloudinary CDN URLs. The `CloudinaryService` is a singleton that configures the SDK on construction and exposes a deduplicated upload method used across every module that handles images.
+
+## Environment Variables
+
+The Cloudinary SDK is configured from three environment variables read at application startup.
+
+```bash .env
+CLOUD_NAME=your_cloudinary_cloud_name
+CLOUDINARY_API_KEY=your_api_key
+CLOUDINARY_API_SECRET=your_api_secret
+```
+
+<Warning>
+  Note the deliberate asymmetry: the cloud name key is `CLOUD_NAME`, not `CLOUDINARY_CLOUD_NAME`. Using the wrong key name will result in silent upload failures because the SDK will attempt to authenticate against an undefined cloud account.
+</Warning>
+
+These values are passed to the Cloudinary SDK in `CloudinaryService`'s constructor:
+
+```typescript src/cloudinary/cloudinary.service.ts
+cloudinary.config({
+  cloud_name: process.env.CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
+});
+```
+
+## Upload Logic and Deduplication
+
+All uploads go to the `psc` folder in your Cloudinary account. Before uploading, the service computes an MD5 hash of the file buffer and uses it as the `public_id`. If an asset with that hash already exists in Cloudinary, the existing URL is returned immediately without re-uploading.
+
+```typescript src/cloudinary/cloudinary.service.ts
+async uploadFile(file: Express.Multer.File) {
+  const folder = 'psc';
+  const fileHash = crypto.createHash('md5').update(file.buffer).digest('hex');
+  const publicId = `${folder}/${fileHash}`;
+
+  // Check if already uploaded
+  try {
+    const existing = await cloudinary.api.resource(publicId, {
+      resource_type: 'image',
+    });
+    if (existing) {
+      return { url: existing.secure_url, public_id: existing.public_id };
+    }
+  } catch (err: any) {
+    if (err?.error?.http_code !== 404) throw err; // rethrow non-404 errors
+  }
+
+  // Upload new image via stream
+  const uploaded = await new Promise<any>((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      { folder, public_id: fileHash, resource_type: 'image', overwrite: false },
+      (err, result) => { if (err) return reject(err); resolve(result); },
+    );
+    stream.end(file.buffer);
+  });
+
+  return { type: 'image', url: uploaded.secure_url, public_id: uploaded.public_id };
+}
+```
+
+<Tip>
+  The MD5 deduplication means that uploading the same photograph twice — for example, reusing a room image across multiple room types — costs zero additional Cloudinary storage or bandwidth on the second upload. The CDN URL returned is identical each time.
+</Tip>
+
+## File Deletion
+
+Images can be removed from Cloudinary by `public_id`:
+
+```typescript src/cloudinary/cloudinary.service.ts
+async removeFile(public_id: string) {
+  return await cloudinary.uploader.destroy(public_id, {
+    resource_type: 'image',
+  });
+}
+```
+
+This is called internally when a facility record is updated and an old image is replaced, keeping Cloudinary storage consistent with the database state.
+
+## Image Storage Pattern
+
+PSC ERP stores image URLs as a **JSON array** in a `Json` column on each entity model. This avoids a separate join table while still allowing multiple images per facility.
+
+```prisma prisma/schema.prisma (image fields across models)
+model RoomType {
+  images Json @default("[]")  // Array of Cloudinary secure_url strings
+  // ...
+}
+
+model Hall {
+  images Json @default("[]")  // Array of Cloudinary secure_url strings
+  // ...
+}
+
+model Lawn {
+  // images stored on LawnCategory
+}
+
+model LawnCategory {
+  images Json @default("[]")  // Array of Cloudinary secure_url strings, max 5
+  // ...
+}
+
+model Photoshoot {
+  images Json @default("[]")  // Array of Cloudinary secure_url strings
+  // ...
+}
+```
+
+When the admin portal saves an updated image list, the service serializes the array and writes it back to the `images` column. The mobile app reads this array and renders a horizontal image carousel for each facility.
+
+## Where Cloudinary Is Used
+
+<CardGroup cols={2}>
+  <Card title="Room Types" icon="bed">
+    `RoomService` uploads images when a room type is created or updated. URLs are stored in `RoomType.images` and displayed in the room-browsing flow.
+  </Card>
+  <Card title="Banquet Halls" icon="champagne-glasses">
+    `HallService` uploads and appends images to `Hall.images`. Supports multiple photos per hall for the gallery carousel.
+  </Card>
+  <Card title="Lawns" icon="tree">
+    `LawnService` uploads images to `LawnCategory.images` (max 5 per category). Lawn listings display the category's image set.
+  </Card>
+  <Card title="Photoshoot Packages" icon="camera">
+    `PhotoshootService` manages images on `Photoshoot.images`, letting members browse studio and outdoor package photos before booking.
+  </Card>
+  <Card title="Affiliated Clubs" icon="building">
+    `AffiliationService` uploads a single cover image for each `AffiliatedClub` record, stored in the `AffiliatedClub.image` string column.
+  </Card>
+  <Card title="CMS Content" icon="newspaper">
+    `ContentService` handles events, news articles, and gallery items — each backed by a `Json` images array populated via Cloudinary uploads.
+  </Card>
+</CardGroup>
+
+## Upload Pattern in Feature Services
+
+Every feature service follows the same pattern when handling image uploads — Multer parses the multipart form data, the file buffer is passed directly to `CloudinaryService.uploadFile`, and the returned URL is appended to the entity's image array:
+
+```typescript src/hall/hall.service.ts (typical upload pattern)
+// Iterate over uploaded files, upload each to Cloudinary
+for (const file of files) {
+  const img = await this.cloudinaryService.uploadFile(file);
+  uploadedImages.push(img.url);
+}
+
+// Persist as JSON array on the Hall record
+await this.prisma.hall.update({
+  where: { id: hallId },
+  data: { images: uploadedImages },
+});
+```
+
+The same loop appears in `RoomService`, `LawnService`, and `ContentService`. All uploads use `multipart/form-data` and are intercepted by NestJS `FileInterceptor` / `FilesInterceptor` middleware before the controller method is invoked.
+
+## Cloudinary Module
+
+`CloudinaryModule` is a globally-importable NestJS module that provides `CloudinaryService` to any feature module that declares it in its `imports` array.
+
+```typescript src/cloudinary/cloudinary.module.ts
+@Module({
+  providers: [CloudinaryService],
+  exports: [CloudinaryService],
+})
+export class CloudinaryModule {}
+```
+
+Feature modules that need upload capability import `CloudinaryModule`:
+
+```typescript (example feature module)
+@Module({
+  imports: [CloudinaryModule],
+  controllers: [HallController],
+  providers: [HallService],
+})
+export class HallModule {}
+```
+
+<Note>
+  There is intentionally no `POST /api/cloudinary/upload` public endpoint — images are always uploaded as part of a resource-creation or resource-update workflow (e.g., `PATCH /api/hall/:id`) rather than as standalone uploads. This ensures every Cloudinary asset is immediately linked to a database record.
+</Note>

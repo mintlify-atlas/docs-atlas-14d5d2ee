@@ -1,0 +1,330 @@
+---
+title: "Notifications API — Push & Activity Alerts in PSC ERP"
+sidebarTitle: "Notifications"
+description: "Send FCM + email push notifications to members and manage real-time activity notifications that appear in the admin portal's notification bell."
+---
+
+PSC ERP operates two distinct notification systems that serve different audiences. **Push Notifications** are outbound communications sent to club members via Firebase Cloud Messaging (FCM) and email. **Activity Notifications** are internal, admin-facing alerts generated automatically when key events occur in the system (bookings created, payments recorded, feedback submitted, etc.) and delivered in real time via WebSocket to the admin portal.
+
+---
+
+## Push Notifications
+
+Push notifications are broadcast to members through an internal file-backed queue processor. Every 10 seconds a cron job dequeues pending messages, dispatches FCM pushes to devices with a registered token, records a `DeliveredNotis` entry, and sends an HTML email via the mailer service. Optionally, setting `isAnnouncement: true` simultaneously creates a public `Announcement` content record visible to all members.
+
+<Note>
+  All write endpoints under `/api/notification` require the **Notifications** module permission. The member-scoped read endpoints (`update-seen`, `member-history`) only require a valid member JWT (`JwtAccGuard`).
+</Note>
+
+### Send Notification
+
+Broadcasts a notification to one or more targeting groups. Recipients are resolved in priority order: `sendToAll` > `targetStatuses` > explicit `recipients` list. Duplicate email addresses are deduplicated before enqueueing.
+
+```http
+POST /api/notification/send-msg
+Content-Type: application/json
+Client-Type: web
+```
+
+**Request body:**
+
+```json
+{
+  "payload": {
+    "title": "Club Maintenance Notice",
+    "description": "The swimming pool will be closed on 15 June for routine maintenance.",
+    "sendToAll": false,
+    "targetStatuses": ["REGULAR", "HONORARY"],
+    "recipients": [],
+    "isAnnouncement": true
+  }
+}
+```
+
+<ParamField body="payload" type="object" required>
+  Wrapper object containing the notification data.
+
+  <Expandable title="payload fields">
+    <ParamField body="title" type="string" required>
+      Notification heading displayed in FCM push and email subject.
+    </ParamField>
+    <ParamField body="description" type="string" required>
+      Body text of the notification and email.
+    </ParamField>
+    <ParamField body="sendToAll" type="boolean">
+      When `true`, the notification is sent to every member regardless of status. Overrides `targetStatuses` and `recipients`.
+    </ParamField>
+    <ParamField body="targetStatuses" type="string[]">
+      Array of `MemberStatus` values to target. Valid values: `REGULAR`, `ABSENT`, `CANCELLED`, `CLEAR`, `DEFAULTER`, `DIED`, `HONORARY`, `SUSPENDED`, `TERMINATED`. When `isAnnouncement` is `true`, `active` is automatically appended to this list if not already present.
+    </ParamField>
+    <ParamField body="recipients" type="string[]">
+      Array of membership numbers (`Membership_No`) for targeted delivery. Used in addition to `targetStatuses`.
+    </ParamField>
+    <ParamField body="isAnnouncement" type="boolean">
+      When `true`, also creates an `Announcement` record in the Content module (title, description, today's date, `isActive: true`), making it visible in the member-facing app's announcements feed.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<Warning>
+  The `send-msg` endpoint enqueues messages synchronously but delivery is asynchronous. The cron job processes one message every 10 seconds; for large batches, delivery may take several minutes. Failed deliveries are retried up to 10 times before being marked `FAILED`.
+</Warning>
+
+---
+
+### List All Notifications
+
+Returns all notification records created by admin users (system-generated notifications are excluded), with a count of how many members received each notification.
+
+```http
+GET /api/notification/notifications
+Client-Type: web
+```
+
+```json
+[
+  {
+    "id": 42,
+    "title": "Club Maintenance Notice",
+    "description": "The swimming pool will be closed on 15 June.",
+    "delivered": true,
+    "createdBy": "Admin User",
+    "createdAt": "2024-06-10T08:00:00.000Z",
+    "_count": { "deliveries": 310 }
+  }
+]
+```
+
+---
+
+### Mark Notification as Seen (Member)
+
+Marks a specific `DeliveredNotis` record as seen. The authenticated member may only mark their own deliveries; attempting to mark another member's delivery returns `403 Forbidden`.
+
+```http
+PATCH /api/notification/update-seen
+Content-Type: application/json
+Client-Type: web
+```
+
+```json
+{ "notiID": 187 }
+```
+
+<ParamField body="notiID" type="number" required>
+  The `id` of the `DeliveredNotis` record (not the `Notification` id) to mark as seen.
+</ParamField>
+
+---
+
+### Get Own Notification History (Member)
+
+Returns all notifications delivered to the currently authenticated member, optionally filtered by date range. Results are ordered by `createdAt` descending and include the delivery record (`seen` flag, delivery `id`).
+
+```http
+GET /api/notification/member-history?from=2024-01-01&to=2024-06-30
+Client-Type: web
+```
+
+<ParamField query="from" type="string">
+  Optional start date (ISO 8601). Filters by `Notification.createdAt >= from`.
+</ParamField>
+
+<ParamField query="to" type="string">
+  Optional end date (ISO 8601). Filters by `Notification.createdAt <= to`.
+</ParamField>
+
+---
+
+### Get Member Notification History (Admin)
+
+Returns the notification history for a specific member identified by their membership number. Accepts the same `from`/`to` query parameters as the member-facing endpoint.
+
+```http
+GET /api/notification/member-history/:membershipNo?from=&to=
+Client-Type: web
+```
+
+<ParamField path="membershipNo" type="string" required>
+  The member's `Membership_No` (e.g. `PSC-0042`).
+</ParamField>
+
+<ParamField query="from" type="string">
+  Optional start date filter (ISO 8601).
+</ParamField>
+
+<ParamField query="to" type="string">
+  Optional end date filter (ISO 8601).
+</ParamField>
+
+---
+
+## Activity Notifications
+
+Activity notifications are internal, real-time alerts dispatched to admins whenever significant events occur across booking modules, feedback, and other areas. They are scoped per-admin: each admin sees only events they have permission for (or all events if `SUPER_ADMIN`). Notifications are delivered over WebSocket at the moment they are created and are also persisted for retrieval via REST.
+
+<Info>
+  Activity notifications are soft-deleted — the `deletedAt` field is set rather than removing the database row. All read and delete operations are scoped to the authenticated admin's `id`.
+</Info>
+
+### Get My Activity Notifications
+
+Returns paginated activity notifications for the currently authenticated admin, along with the total unread count.
+
+```http
+GET /api/activity-notifications?from=&to=&limit=50
+Client-Type: web
+```
+
+<ParamField query="from" type="string">
+  Optional start date. Filters `ActivityNotification.createdAt` to `>= 00:00:00` on this date.
+</ParamField>
+
+<ParamField query="to" type="string">
+  Optional end date. Filters `ActivityNotification.createdAt` to `<= 23:59:59` on this date.
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Maximum number of records to return. Defaults to `50`. Clamped between `1` and `200`.
+</ParamField>
+
+**Example response:**
+
+```json
+{
+  "data": [
+    {
+      "id": 501,
+      "notificationId": 12,
+      "module": "ROOM_BOOKINGS",
+      "eventType": "created",
+      "title": "New booking - ROOM_BOOKINGS",
+      "message": "Member: PSC-0042 | Room 101 | By: Front Desk",
+      "deepLink": "/rooms/bookings/99",
+      "entityType": "booking",
+      "entityId": "99",
+      "actorName": "Front Desk",
+      "metadata": null,
+      "isRead": false,
+      "readAt": null,
+      "createdAt": "2024-06-10T09:15:00.000Z"
+    }
+  ],
+  "unreadCount": 7
+}
+```
+
+<ResponseField name="data" type="array">
+  Array of activity notification objects. Each item includes `id` (recipient record id), `notificationId`, `module`, `eventType`, `title`, `message`, `deepLink`, `entityType`, `entityId`, `actorName`, `metadata`, `isRead`, `readAt`, and `createdAt`.
+</ResponseField>
+
+<ResponseField name="unreadCount" type="number">
+  Total number of unread (non-deleted) notifications for this admin across all time, not just the current page.
+</ResponseField>
+
+---
+
+### Mark One Notification as Read
+
+```http
+PATCH /api/activity-notifications/:id/read
+Client-Type: web
+```
+
+<ParamField path="id" type="number" required>
+  The `ActivityNotificationRecipient` record id (the `id` field in the response `data` array, not `notificationId`).
+</ParamField>
+
+Returns `{ "ok": true, "notification": { ... } }` with the updated notification object, or `{ "ok": false }` if the record was not found for the authenticated admin.
+
+---
+
+### Mark All Notifications as Read
+
+```http
+PATCH /api/activity-notifications/read-all
+Client-Type: web
+```
+
+Sets `isRead = true` and `readAt = now()` on every unread, non-deleted notification for the authenticated admin.
+
+```json
+{ "ok": true }
+```
+
+---
+
+### Delete One Notification
+
+Soft-deletes a single activity notification by setting `deletedAt`. The record remains in the database but is excluded from all queries.
+
+```http
+DELETE /api/activity-notifications/:id
+Client-Type: web
+```
+
+<ParamField path="id" type="number" required>
+  The `ActivityNotificationRecipient` record id to soft-delete.
+</ParamField>
+
+```json
+{ "ok": true }
+```
+
+---
+
+### Bulk Delete Notifications
+
+Soft-deletes multiple activity notification recipient records in one request.
+
+```http
+DELETE /api/activity-notifications
+Content-Type: application/json
+Client-Type: web
+```
+
+```json
+{ "ids": [501, 502, 503] }
+```
+
+<ParamField body="ids" type="number[]">
+  Array of `ActivityNotificationRecipient` ids to soft-delete. Passing an empty array is a no-op. All values are coerced to integers; non-integer values are silently ignored.
+</ParamField>
+
+```json
+{ "ok": true, "count": 3 }
+```
+
+<ResponseField name="ok" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="count" type="number">Number of records actually soft-deleted.</ResponseField>
+
+---
+
+## Notification DTO Reference
+
+<Accordion title="NotificationDto — Push Notification Payload">
+  | Field | Type | Required | Description |
+  |---|---|---|---|
+  | `title` | `string` | ✅ | Notification heading |
+  | `description` | `string` | ✅ | Notification body text |
+  | `sendToAll` | `boolean` | — | Send to every member |
+  | `targetStatuses` | `string[]` | — | Target by `MemberStatus` values |
+  | `recipients` | `string[]` or `string` | — | Target by specific `Membership_No` values |
+  | `isAnnouncement` | `boolean` | — | Also create an `Announcement` content record |
+</Accordion>
+
+<Accordion title="ActivityNotification — System-generated event shape">
+  Activity notifications are created internally by the system and are never submitted through the API. The following fields are stored per notification:
+
+  | Field | Type | Description |
+  |---|---|---|
+  | `module` | `string` | Module that triggered the event (e.g. `ROOM_BOOKINGS`, `FEEDBACK`) |
+  | `eventType` | `string` | Event label: `created`, `cancellation_requested`, `cancelled`, `closed`, `payment_recorded`, `updated` |
+  | `title` | `string` | Human-readable title (max 255 chars) |
+  | `message` | `string` | Detail message combining member label, resource, and actor |
+  | `deepLink` | `string?` | Front-end route to navigate to the related entity |
+  | `entityType` | `string?` | Type of entity (e.g. `booking`, `feedback`) |
+  | `entityId` | `string?` | ID of the related entity |
+  | `actorName` | `string?` | Name of the admin or member who triggered the event |
+  | `metadata` | `JSON?` | Arbitrary extra data attached by the emitting service |
+</Accordion>

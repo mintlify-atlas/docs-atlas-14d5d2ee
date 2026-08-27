@@ -1,0 +1,677 @@
+---
+title: "Booking Management API — All Facility Types"
+sidebarTitle: "Bookings"
+description: "Create, update, close, and query bookings for guest rooms, halls, lawns, and photoshoots. Supports per-facility search, cancellation workflows, and offline sync."
+---
+
+The booking API is the central operational surface for PSC ERP. Every reservation — whether for a guest room, banquet hall, lawn, or photoshoot studio — flows through this module. All endpoints sit behind JWT cookie authentication (`access_token` httpOnly cookie) and honour the admin role/permission model: `SUPER_ADMIN` bypasses all permission checks, while `ADMIN` users need the matching module permission (`ROOM_BOOKINGS`, `HALL_BOOKINGS`, `LAWN_BOOKINGS`, `PHOTOSHOOT_BOOKINGS`). Member-facing read endpoints are also available via the same auth cookie and enforce ownership automatically.
+
+<Info>
+  Base URL: `https://admin.peshawarservicesclub.com/api` (production) or `http://localhost:3000/api` (local). All requests must include `Client-Type: web` and send credentials (`withCredentials: true`).
+</Info>
+
+---
+
+## BookingDto — Request Body Reference
+
+All create and update endpoints accept a shared `BookingDto`. The fields you are required to send depend on the facility `category`.
+
+<Accordion title="BookingDto field reference">
+
+<ParamField body="category" type="string" required>
+  Facility type. One of `Room`, `Hall`, `Lawn`, `Photoshoot`.
+</ParamField>
+
+<ParamField body="membershipNo" type="string" required>
+  The membership number of the member for whom the booking is made.
+</ParamField>
+
+<ParamField body="totalPrice" type="string" required>
+  Non-negative decimal string representing the total booking price in PKR.
+</ParamField>
+
+<ParamField body="paymentStatus" type="string" required>
+  One of `UNPAID`, `HALF_PAID`, `PAID`, `TO_BILL`, `ADVANCE_PAYMENT`.
+</ParamField>
+
+<ParamField body="pricingType" type="string" required>
+  Pricing tier applied. Typical values: `member`, `guest`, `forces`, `forces-self`, `forces-guest`.
+</ParamField>
+
+<ParamField body="paymentMode" type="string" required>
+  One of `CASH`, `ONLINE`, `CARD`, `CHECK`, `KUICKPAY`.
+</ParamField>
+
+<ParamField body="id" type="string">
+  Booking ID — required on update operations.
+</ParamField>
+
+<ParamField body="reservationId" type="number | string">
+  If a room reservation exists that should be auto-deleted on booking creation, pass its ID here.
+</ParamField>
+
+<ParamField body="entityId" type="string">
+  Single room/hall/lawn/photoshoot ID. For rooms, prefer `selectedRoomIds`.
+</ParamField>
+
+<ParamField body="selectedRoomIds" type="string[]">
+  Array of room IDs for multi-room bookings (Rooms only).
+</ParamField>
+
+<ParamField body="checkIn" type="string">
+  ISO date string — check-in date (Rooms only).
+</ParamField>
+
+<ParamField body="checkOut" type="string">
+  ISO date string — check-out date (Rooms only).
+</ParamField>
+
+<ParamField body="bookingDate" type="string">
+  ISO date string — event/booking date (Halls, Lawns, Photoshoots).
+</ParamField>
+
+<ParamField body="endDate" type="string">
+  ISO date string — last date for multi-day bookings (Halls, Lawns).
+</ParamField>
+
+<ParamField body="eventType" type="string">
+  Event type label, e.g. `Wedding`, `Conference` (Halls, Lawns).
+</ParamField>
+
+<ParamField body="bookingTime" type="string">
+  Time slot: `MORNING`, `EVENING`, `NIGHT`, `DAY` (Halls, Lawns).
+</ParamField>
+
+<ParamField body="bookingDetails" type="array">
+  Array of `{ date: string; timeSlot: string; eventType?: string }` for per-day slot specification (Halls, Lawns).
+</ParamField>
+
+<ParamField body="numberOfAdults" type="number">
+  Count of adults. Minimum 1, total adults + children must not exceed 6 (Rooms).
+</ParamField>
+
+<ParamField body="numberOfChildren" type="number">
+  Count of children (Rooms).
+</ParamField>
+
+<ParamField body="guestsCount" type="string">
+  Total guest count as a numeric string (Lawns, Photoshoots).
+</ParamField>
+
+<ParamField body="paidAmount" type="string | number">
+  Amount already paid. Required when `paymentStatus` is `HALF_PAID` or `ADVANCE_PAYMENT`.
+</ParamField>
+
+<ParamField body="paidBy" type="string">
+  `MEMBER` or `GUEST`.
+</ParamField>
+
+<ParamField body="guestName" type="string">
+  Required when `pricingType` is `guest` or `forces-guest`.
+</ParamField>
+
+<ParamField body="guestContact" type="string">
+  Pakistani mobile number. Required when `pricingType` is `guest` or `forces-guest`.
+</ParamField>
+
+<ParamField body="guestCNIC" type="string">
+  CNIC in `XXXXX-XXXXXXX-X` format (optional).
+</ParamField>
+
+<ParamField body="specialRequests" type="string">
+  Free-text special requests for the booking.
+</ParamField>
+
+<ParamField body="remarks" type="string">
+  Admin remarks stored on the booking record (update only).
+</ParamField>
+
+<ParamField body="card_number" type="string">
+  Card number — stored when `paymentMode` is `CARD`.
+</ParamField>
+
+<ParamField body="check_number" type="string">
+  Cheque number — stored when `paymentMode` is `CHECK`.
+</ParamField>
+
+<ParamField body="bank_name" type="string">
+  Bank name (max 120 chars) for cheque or online transfers.
+</ParamField>
+
+<ParamField body="transaction_id" type="string">
+  External transaction reference (max 120 chars).
+</ParamField>
+
+<ParamField body="paid_at" type="string">
+  ISO datetime when payment was received. Defaults to current time if omitted.
+</ParamField>
+
+<ParamField body="generateAdvanceVoucher" type="boolean">
+  When `true`, an additional `ADVANCE_PAYMENT` voucher is created for `advanceVoucherAmount`.
+</ParamField>
+
+<ParamField body="advanceVoucherAmount" type="string | number">
+  Amount for the advance voucher (used with `generateAdvanceVoucher`).
+</ParamField>
+
+<ParamField body="heads" type="array">
+  Extra charge line items: `[{ head: string; amount: number }]`.
+</ParamField>
+
+</Accordion>
+
+---
+
+## PaymentMode Enum
+
+```typescript
+enum PaymentMode {
+  CASH      // Cash payment at desk
+  ONLINE    // Manual online transfer (confirmed immediately)
+  CARD      // Card at POS
+  CHECK     // Cheque payment
+  KUICKPAY  // KuickPay gateway — generates a PENDING voucher, confirmed via webhook
+}
+```
+
+---
+
+## Create Booking
+
+Creates a new booking for the specified facility. The `category` field in the body determines which facility type is booked. The admin must hold the `create` permission for the matching module, or be `SUPER_ADMIN`.
+
+```http
+POST /api/booking/create/booking
+```
+
+<CodeGroup>
+
+```bash cURL
+curl -X POST https://admin.peshawarservicesclub.com/api/booking/create/booking \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "category": "Room",
+    "membershipNo": "PSC-1001",
+    "selectedRoomIds": ["3", "5"],
+    "checkIn": "2025-08-01",
+    "checkOut": "2025-08-04",
+    "totalPrice": "15000",
+    "paymentStatus": "HALF_PAID",
+    "pricingType": "member",
+    "paidAmount": "5000",
+    "paymentMode": "CASH",
+    "numberOfAdults": 2,
+    "numberOfChildren": 1
+  }'
+```
+
+```typescript TypeScript
+const res = await fetch('/api/booking/create/booking', {
+  method: 'POST',
+  credentials: 'include',
+  headers: {
+    'Content-Type': 'application/json',
+    'Client-Type': 'web',
+  },
+  body: JSON.stringify({
+    category: 'Hall',
+    membershipNo: 'PSC-1001',
+    entityId: '2',
+    bookingDate: '2025-09-10',
+    endDate: '2025-09-10',
+    eventType: 'Wedding',
+    bookingTime: 'NIGHT',
+    totalPrice: '80000',
+    paymentStatus: 'PAID',
+    pricingType: 'member',
+    paidAmount: '80000',
+    paymentMode: 'CASH',
+  }),
+});
+```
+
+</CodeGroup>
+
+<Tabs>
+
+<Tab title="Rooms">
+
+| Field | Required | Notes |
+|---|---|---|
+| `selectedRoomIds` | Yes (or `entityId`) | Array of room IDs |
+| `checkIn` | Yes | ISO date |
+| `checkOut` | Yes | ISO date, must be after `checkIn` |
+| `numberOfAdults` | Yes | ≥ 1; adults + children ≤ 6 |
+| `pricingType` | Yes | `member`, `guest`, `forces`, `forces-self`, `forces-guest` |
+
+<Note>
+  When `paymentMode` is `KUICKPAY`, the booking is created with `UNPAID` status and a `PENDING` payment voucher valid for **1 hour**. Payment confirmation arrives via the KuickPay webhook.
+</Note>
+
+</Tab>
+
+<Tab title="Halls">
+
+| Field | Required | Notes |
+|---|---|---|
+| `entityId` | Yes | Hall ID |
+| `bookingDate` | Yes | Start date of event |
+| `endDate` | Yes | Last date (same as `bookingDate` for single-day) |
+| `eventType` | Yes | Free text, e.g. `Wedding` |
+| `bookingTime` | Yes | `MORNING`, `EVENING`, `NIGHT`, `DAY` |
+| `bookingDetails` | No | Per-day slot overrides |
+| `numberOfGuests` | No | Approximate guest headcount |
+
+</Tab>
+
+<Tab title="Lawns">
+
+| Field | Required | Notes |
+|---|---|---|
+| `entityId` | Yes | Lawn ID |
+| `bookingDate` | Yes | Start date |
+| `endDate` | Yes | Last date |
+| `eventType` | No | e.g. `Wedding`, `Birthday` |
+| `bookingTime` | Yes | `MORNING`, `EVENING`, `NIGHT`, `DAY` |
+| `guestsCount` | No | Numeric string |
+
+</Tab>
+
+<Tab title="Photoshoots">
+
+| Field | Required | Notes |
+|---|---|---|
+| `entityId` | Yes | Photoshoot ID |
+| `bookingDate` | Yes | Date of session |
+| `photoshootTime` | No | Session time string |
+| `groomName` | No | For wedding shoots |
+| `brideName` | No | For wedding shoots |
+
+</Tab>
+
+</Tabs>
+
+---
+
+## Update Booking
+
+Updates an existing booking's dates, rooms, guests, pricing, or payment details. The same `category`-based permission model applies.
+
+```http
+PATCH /api/booking/update/booking
+```
+
+Send a partial `BookingDto` with the `id` field and `category` set. Only the fields you include will be updated.
+
+---
+
+## Update Payment Only
+
+Updates only the payment status, paid amount, and payment mode of an existing booking without changing any booking details. Useful for recording a payment received after the fact.
+
+```http
+PATCH /api/booking/update/payment
+```
+
+<ParamField body="id" type="string" required>
+  Booking ID.
+</ParamField>
+
+<ParamField body="category" type="string" required>
+  `Room`, `Hall`, `Lawn`, or `Photoshoot`.
+</ParamField>
+
+<ParamField body="paymentStatus" type="string" required>
+  New payment status.
+</ParamField>
+
+<ParamField body="paidAmount" type="string | number">
+  Required when `paymentStatus` is `HALF_PAID` or `ADVANCE_PAYMENT`.
+</ParamField>
+
+<ParamField body="paymentMode" type="string">
+  `CASH`, `ONLINE`, `CARD`, `CHECK`, or `KUICKPAY`.
+</ParamField>
+
+---
+
+## Query Bookings
+
+All list endpoints share the same query parameters and return paginated results. Default order is by `checkIn`/`bookingDate` ascending.
+
+### Shared Query Parameters
+
+<ParamField query="bookingsFor" type="string" required>
+  `rooms`, `halls`, `lawns`, or `photoshoots`.
+</ParamField>
+
+<ParamField query="page" type="number">
+  Page number (1-based).
+</ParamField>
+
+<ParamField query="limit" type="number">
+  Items per page.
+</ParamField>
+
+<ParamField query="membershipNo" type="string">
+  Filter by partial membership number match.
+</ParamField>
+
+<ParamField query="bookingId" type="number">
+  Filter by exact booking ID.
+</ParamField>
+
+<ParamField query="checkIn" type="string">
+  ISO date — filter rooms by check-in (or use as `fromDate` for other types).
+</ParamField>
+
+<ParamField query="checkOut" type="string">
+  ISO date — filter rooms by check-out (or use as `toDate`).
+</ParamField>
+
+<ParamField query="fromDate" type="string">
+  ISO date — start of date range (halls/lawns/photoshoots).
+</ParamField>
+
+<ParamField query="toDate" type="string">
+  ISO date — end of date range.
+</ParamField>
+
+<ParamField query="paymentStatus" type="string">
+  Filter by payment status (`UNPAID`, `HALF_PAID`, `PAID`, `TO_BILL`, `ADVANCE_PAYMENT`, or `ALL`).
+</ParamField>
+
+<Tabs>
+
+<Tab title="Active">
+
+Returns bookings that are neither cancelled nor closed, and have no pending cancellation request.
+
+```http
+GET /api/booking/get/bookings/all?bookingsFor=rooms&page=1&limit=20
+```
+
+</Tab>
+
+<Tab title="Cancelled">
+
+```http
+GET /api/booking/get/bookings/cancelled?bookingsFor=halls&page=1&limit=20
+```
+
+</Tab>
+
+<Tab title="Cancellation Requests">
+
+Returns bookings that are not yet cancelled but have at least one `PENDING` cancellation request.
+
+```http
+GET /api/booking/get/bookings/cancellation-requests?bookingsFor=rooms
+```
+
+<Note>
+  Photoshoots do not support the cancellation request workflow — cancellations are applied directly.
+</Note>
+
+</Tab>
+
+<Tab title="Closed">
+
+```http
+GET /api/booking/get/bookings/closed?bookingsFor=lawns
+```
+
+</Tab>
+
+</Tabs>
+
+---
+
+## Close Booking
+
+Marks a booking as closed (`isClosed: true`). The booking must have no outstanding balance (`pendingAmount = 0`). If the booking is overpaid (`pendingAmount < 0`), a `REFUND` voucher is automatically created and a refund payload is required.
+
+```http
+POST /api/booking/close/booking?bookingFor=rooms&bookID=42
+```
+
+<ParamField query="bookingFor" type="string" required>
+  `rooms`, `room_aff`, `halls`, or `lawns`.
+</ParamField>
+
+<ParamField query="bookID" type="string" required>
+  Numeric booking ID.
+</ParamField>
+
+<ParamField body="refund" type="boolean">
+  Pass `true` if the booking is overpaid and a refund must be issued.
+</ParamField>
+
+<ParamField body="paymentMode" type="string">
+  Payment mode for the refund (e.g. `CASH`).
+</ParamField>
+
+<ParamField body="transaction_id" type="string">
+  Transaction reference for the refund.
+</ParamField>
+
+<ParamField body="bank_name" type="string">
+  Bank name for the refund.
+</ParamField>
+
+<ParamField body="check_number" type="string">
+  Cheque number for the refund.
+</ParamField>
+
+<ParamField body="paid_at" type="string">
+  ISO datetime of the refund.
+</ParamField>
+
+```json Example — close with refund
+{
+  "refund": true,
+  "paymentMode": "CASH",
+  "paid_at": "2025-08-05T10:00:00.000Z"
+}
+```
+
+<Warning>
+  Closing a booking with `pendingAmount > 0` will throw a `400 Bad Request`. Settle the outstanding balance using the payment update endpoint first.
+</Warning>
+
+---
+
+## Cancellation Workflow
+
+### Request Cancellation
+
+Submits a cancellation request. Can be called by an authenticated member (ownership enforced) or an admin with `delete` permission.
+
+```http
+POST /api/booking/cancelReqBooking?bookingFor=rooms&bookID=42&reason=Travel+cancelled
+```
+
+<ParamField query="bookingFor" type="string" required>
+  `rooms`, `room_aff`, `halls`, `lawns`, or `photoshoots`.
+</ParamField>
+
+<ParamField query="bookID" type="string" required>
+  Numeric booking ID.
+</ParamField>
+
+<ParamField query="reason" type="string" required>
+  Reason for the cancellation request.
+</ParamField>
+
+### Approve or Reject Cancellation Request
+
+Allows an admin with `update` permission to process a pending cancellation request.
+
+```http
+PATCH /api/booking/updateCancellationReq?bookingFor=rooms&bookID=42&status=APPROVED&remarks=Approved+per+policy
+```
+
+<ParamField query="bookingFor" type="string" required>
+  Facility type identifier.
+</ParamField>
+
+<ParamField query="bookID" type="string" required>
+  Booking ID.
+</ParamField>
+
+<ParamField query="status" type="string" required>
+  `APPROVED` or `REJECTED`.
+</ParamField>
+
+<ParamField query="remarks" type="string">
+  Optional admin remarks saved to the cancellation request.
+</ParamField>
+
+<Note>
+  When `status` is `APPROVED`, the booking is immediately cancelled, vouchers are marked accordingly, and the member's ledger is updated. A notification is sent to the member in both cases.
+</Note>
+
+---
+
+## Member Booking Endpoints
+
+These endpoints are available to authenticated members (via the same cookie auth) and enforce ownership — a member can only see their own bookings.
+
+### Summary View
+
+Returns a consolidated summary of all active bookings across all facility types for the authenticated member.
+
+```http
+GET /api/booking/member/bookings
+```
+
+### Detailed View by Type
+
+```http
+GET /api/booking/member/bookings/all?type=Room
+```
+
+<ParamField query="type" type="string" required>
+  `Room`, `Hall`, `Lawn`, or `Photoshoot`.
+</ParamField>
+
+### Admin: Get Member Bookings
+
+Available to admins with `ACCOUNTS` or `BOOKINGS` module access.
+
+```http
+GET /api/booking/admin/member/bookings?membershipNo=PSC-1001
+```
+
+---
+
+## Voucher Management
+
+### Get Vouchers for a Booking
+
+Returns all `PaymentVoucher` records associated with a specific booking.
+
+```http
+GET /api/booking/voucher?bookingType=ROOM&bookingId=42
+```
+
+<ParamField query="bookingType" type="string" required>
+  `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`, or `AFF_ROOM`.
+</ParamField>
+
+<ParamField query="bookingId" type="number" required>
+  Integer booking ID.
+</ParamField>
+
+### Update Voucher Status (Admin)
+
+Manually overrides a voucher's status. Requires `BOOKINGS` module access.
+
+```http
+PATCH /api/booking/voucher/update-status
+```
+
+```json
+{
+  "voucherId": 101,
+  "status": "CONFIRMED"
+}
+```
+
+### Unpaid KuickPay Vouchers (Member)
+
+Returns active, unexpired `PENDING` KuickPay vouchers for the authenticated member. Used by the mobile app to display a payment countdown.
+
+```http
+GET /api/booking/vouchers/unpaid/countdown
+```
+
+---
+
+## Lock Bookings
+
+Synchronises the `isBooked` flag on all rooms that currently have an overlapping active booking. Requires `BOOKINGS` module with `update` permission.
+
+```http
+GET /api/booking/lock
+```
+
+---
+
+## Sync Endpoints
+
+These endpoints expose booking data for synchronisation with an on-premises local system (e.g. reception terminal). No auth guards are required by default (commented out in source).
+
+<CardGroup cols={2}>
+  <Card title="GET /api/booking/sync/guest-rooms" icon="bed">
+    Returns pending room bookings for local sync. Optional `limit` query param.
+  </Card>
+  <Card title="GET /api/booking/sync/halls" icon="building">
+    Returns pending hall bookings for local sync.
+  </Card>
+  <Card title="GET /api/booking/sync/lawns" icon="tree">
+    Returns pending lawn bookings.
+  </Card>
+  <Card title="GET /api/booking/sync/photoshoots" icon="camera">
+    Returns pending photoshoot bookings.
+  </Card>
+  <Card title="GET /api/booking/sync/affiliated-rooms" icon="link">
+    Returns pending affiliated club room bookings.
+  </Card>
+  <Card title="POST /api/booking/sync/response" icon="reply">
+    Receives sync acknowledgements from the local terminal.
+  </Card>
+</CardGroup>
+
+### POST /api/booking/sync/response
+
+```json
+{
+  "results": [
+    {
+      "booking_type": "ROOM",
+      "booking_id": 42,
+      "local_sync_id": "abc-123",
+      "local_sync_status": 1,
+      "local_sync_message": "Synced successfully"
+    }
+  ]
+}
+```
+
+---
+
+## Club Rules
+
+Returns the rich-text booking rules displayed to members before they proceed with a booking.
+
+```http
+GET /api/booking/room/rule
+GET /api/booking/hall/rule
+GET /api/booking/lawn/rule
+GET /api/booking/photo/rule
+```
+
+All require a valid JWT access cookie.

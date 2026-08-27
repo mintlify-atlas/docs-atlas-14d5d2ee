@@ -1,0 +1,503 @@
+---
+title: "Affiliated Clubs API — Management and Room Bookings"
+sidebarTitle: "Affiliated Clubs"
+description: "Manage affiliated club records and images, handle member affiliation requests, create room bookings on behalf of visiting clubs, and query booking statistics."
+---
+
+The affiliation module lets PSC manage its network of affiliated clubs. It covers three operational areas: club CRUD (with image upload), member affiliation requests (submitted via the mobile app), and room bookings made for visiting affiliated-club members. All endpoints sit behind the `AFFILIATED_CLUBS` permission module — except the member request submission endpoint, which uses standard JWT cookie auth and infers the requester from the token.
+
+<Info>
+  Base URL: `https://admin.peshawarservicesclub.com/api` (production) or `http://localhost:3000/api` (local). All requests must include `Client-Type: web` and send credentials (`withCredentials: true`).
+</Info>
+
+---
+
+## Club Management
+
+### List All Clubs
+
+Returns all affiliated clubs including inactive ones. Requires `AFFILIATED_CLUBS` module read access.
+
+```http
+GET /api/affiliation/clubs
+```
+
+```typescript
+const res = await fetch('/api/affiliation/clubs', {
+  credentials: 'include',
+  headers: { 'Client-Type': 'web' },
+});
+const clubs = await res.json();
+```
+
+### List Active Clubs Only
+
+Returns only clubs where `isActive = true`. Useful for the member-facing dropdown.
+
+```http
+GET /api/affiliation/clubs/active
+```
+
+### Get Club by ID
+
+```http
+GET /api/affiliation/clubs/:id
+```
+
+<ParamField path="id" type="integer" required>
+  Numeric club ID.
+</ParamField>
+
+### Create Club
+
+Accepts `multipart/form-data` because an optional club logo image can be included in the same request.
+
+```http
+POST /api/affiliation/clubs
+Content-Type: multipart/form-data
+```
+
+<ParamField body="name" type="string" required>
+  Club display name (stored as `VarChar(200)`).
+</ParamField>
+
+<ParamField body="isActive" type="boolean" required>
+  Whether the club is active.
+</ParamField>
+
+<ParamField body="location" type="string">
+  Physical address or city of the club.
+</ParamField>
+
+<ParamField body="contactNo" type="string">
+  Pakistani phone number (validated against Pakistan number format).
+</ParamField>
+
+<ParamField body="email" type="string">
+  Contact email address.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Rich-text or plain-text description of the club.
+</ParamField>
+
+<ParamField body="order" type="number">
+  Display sort order. Defaults to `0`.
+</ParamField>
+
+<ParamField body="image" type="file">
+  Club logo image uploaded as a multipart file (`Express.Multer.File`). Stored in the configured file storage backend.
+</ParamField>
+
+<CodeGroup>
+
+```bash cURL
+curl -X POST https://admin.peshawarservicesclub.com/api/affiliation/clubs \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "name=Rawalpindi Golf Club" \
+  -F "isActive=true" \
+  -F "location=Rawalpindi" \
+  -F "contactNo=03001234567" \
+  -F "order=1" \
+  -F "image=@/path/to/logo.png"
+```
+
+```typescript TypeScript
+const form = new FormData();
+form.append('name', 'Rawalpindi Golf Club');
+form.append('isActive', 'true');
+form.append('location', 'Rawalpindi');
+form.append('order', '1');
+form.append('image', fileInput.files[0]);
+
+const res = await fetch('/api/affiliation/clubs', {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Client-Type': 'web' },
+  body: form,
+});
+```
+
+</CodeGroup>
+
+### Update Club
+
+Same `multipart/form-data` format as create. Requires `id` in the body.
+
+```http
+PUT /api/affiliation/clubs
+Content-Type: multipart/form-data
+```
+
+All `CreateAffiliatedClubDto` fields are optional on update. Include `id` (integer) to identify the record.
+
+<ParamField body="id" type="number" required>
+  ID of the club to update.
+</ParamField>
+
+### Delete Club
+
+```http
+DELETE /api/affiliation/clubs/:id
+```
+
+<ParamField path="id" type="integer" required>
+  Numeric club ID to delete.
+</ParamField>
+
+<Warning>
+  Deleting an affiliated club also cascades to all associated `AffiliatedClubRequest` records via the database `onDelete: Cascade` constraint.
+</Warning>
+
+---
+
+## Member Affiliation Requests
+
+Members can submit a request to be affiliated with a specific club through the mobile app. Admins can then review the requests.
+
+### List Requests (Admin)
+
+Returns all affiliation requests, optionally filtered by date range or club.
+
+```http
+GET /api/affiliation/requests?from=2025-01-01&to=2025-08-31&clubId=3
+```
+
+<ParamField query="from" type="string">
+  ISO date — filter requests with `requestedDate ≥ from`.
+</ParamField>
+
+<ParamField query="to" type="string">
+  ISO date — filter requests with `requestedDate ≤ to`.
+</ParamField>
+
+<ParamField query="clubId" type="integer">
+  Filter by specific affiliated club ID.
+</ParamField>
+
+### Get Request by ID (Admin)
+
+```http
+GET /api/affiliation/requests/:id
+```
+
+<ParamField path="id" type="integer" required>
+  Numeric request ID.
+</ParamField>
+
+### Submit Request (Member)
+
+The authenticated member submits an affiliation request. The `membershipNo` is automatically set from the JWT token; the body only needs the club and date.
+
+```http
+POST /api/affiliation/requests
+```
+
+```json Body
+{
+  "affiliatedClubId": 3,
+  "requestedDate": "2025-08-15"
+}
+```
+
+<ParamField body="affiliatedClubId" type="integer" required>
+  The ID of the affiliated club the member wants to join.
+</ParamField>
+
+<ParamField body="requestedDate" type="string" required>
+  ISO date string indicating when the member intends to visit.
+</ParamField>
+
+<Note>
+  The `membershipNo` is injected server-side from `req.user.id`. Members cannot submit requests on behalf of others.
+</Note>
+
+---
+
+## Affiliated Room Bookings
+
+Affiliated-club members can be booked into PSC guest rooms using this sub-module. Bookings are stored in `AffClubBooking` and use the same room availability logic as regular member bookings.
+
+### AffiliatedRoomBookingDto — Field Reference
+
+<Accordion title="AffiliatedRoomBookingDto field reference">
+
+<ParamField body="affiliatedClubId" type="integer" required>
+  ID of the affiliated club making the booking.
+</ParamField>
+
+<ParamField body="affiliatedMembershipNo" type="string" required>
+  Membership number used by the affiliated club member (used as the consumer identifier for vouchers).
+</ParamField>
+
+<ParamField body="totalPrice" type="string" required>
+  Non-negative decimal string representing the total price in PKR.
+</ParamField>
+
+<ParamField body="paymentStatus" type="string" required>
+  One of `UNPAID`, `HALF_PAID`, `PAID`, `TO_BILL`, `ADVANCE_PAYMENT`.
+</ParamField>
+
+<ParamField body="paymentMode" type="string" required>
+  One of `CASH`, `ONLINE`, `CARD`, `CHECK`, `KUICKPAY`.
+</ParamField>
+
+<ParamField body="paidAmount" type="string | number">
+  Amount already paid. Required when `paymentStatus` is `HALF_PAID` or `ADVANCE_PAYMENT`.
+</ParamField>
+
+<ParamField body="checkIn" type="string">
+  ISO date string for check-in.
+</ParamField>
+
+<ParamField body="checkOut" type="string">
+  ISO date string for check-out.
+</ParamField>
+
+<ParamField body="selectedRoomIds" type="string[]">
+  Array of room ID strings to book.
+</ParamField>
+
+<ParamField body="numberOfAdults" type="number">
+  Number of adults (≥ 0).
+</ParamField>
+
+<ParamField body="numberOfChildren" type="number">
+  Number of children (≥ 0).
+</ParamField>
+
+<ParamField body="specialRequests" type="string">
+  Free-text special requests.
+</ParamField>
+
+<ParamField body="guestName" type="string">
+  Guest name (max 120 chars).
+</ParamField>
+
+<ParamField body="guestContact" type="string">
+  Pakistani phone number of the guest.
+</ParamField>
+
+<ParamField body="guestCNIC" type="string">
+  CNIC in `XXXXX-XXXXXXX-X` format.
+</ParamField>
+
+<ParamField body="heads" type="array">
+  Extra charge line items: `[{ head: string; amount: number }]`.
+</ParamField>
+
+<ParamField body="transaction_id" type="string">
+  External transaction reference (max 120 chars).
+</ParamField>
+
+<ParamField body="bank_name" type="string">
+  Bank name for online/cheque payments (max 120 chars).
+</ParamField>
+
+<ParamField body="paid_at" type="string">
+  ISO datetime when payment was received.
+</ParamField>
+
+<ParamField body="card_number" type="string">
+  Card number for card payments (numeric string).
+</ParamField>
+
+<ParamField body="check_number" type="string">
+  Cheque number for cheque payments (numeric string).
+</ParamField>
+
+</Accordion>
+
+### List Bookings
+
+Returns affiliated room bookings with optional filtering. Requires `AFFILIATED_CLUBS` access.
+
+```http
+GET /api/affiliation/bookings?page=1&limit=20&clubId=3&status=ACTIVE
+```
+
+<ParamField query="page" type="integer">
+  Page number (1-based). Defaults to `1`.
+</ParamField>
+
+<ParamField query="limit" type="integer">
+  Items per page. Defaults to `10`.
+</ParamField>
+
+<ParamField query="clubId" type="integer">
+  Filter by affiliated club ID.
+</ParamField>
+
+<ParamField query="status" type="string">
+  One of `ACTIVE`, `CANCELLED`, `REQUESTS`, `CLOSED`.
+</ParamField>
+
+<ParamField query="checkIn" type="string">
+  ISO date — filter by check-in date.
+</ParamField>
+
+<ParamField query="checkOut" type="string">
+  ISO date — filter by check-out date.
+</ParamField>
+
+### Create Booking
+
+Creates a new room booking for an affiliated club member. An activity notification is automatically broadcast to all admins subscribed to the `AFFILIATED_CLUBS` module. Requires `AFFILIATED_CLUBS` access with `create` permission.
+
+```http
+POST /api/affiliation/booking
+```
+
+```json Example body
+{
+  "affiliatedClubId": 3,
+  "affiliatedMembershipNo": "RGC-0042",
+  "selectedRoomIds": ["7"],
+  "checkIn": "2025-09-01",
+  "checkOut": "2025-09-03",
+  "totalPrice": "12000",
+  "paymentStatus": "PAID",
+  "paymentMode": "CASH",
+  "paidAmount": "12000",
+  "numberOfAdults": 1,
+  "numberOfChildren": 0
+}
+```
+
+<CodeGroup>
+
+```bash cURL
+curl -X POST https://admin.peshawarservicesclub.com/api/affiliation/booking \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "affiliatedClubId": 3,
+    "affiliatedMembershipNo": "RGC-0042",
+    "selectedRoomIds": ["7"],
+    "checkIn": "2025-09-01",
+    "checkOut": "2025-09-03",
+    "totalPrice": "12000",
+    "paymentStatus": "PAID",
+    "paymentMode": "CASH",
+    "paidAmount": "12000",
+    "numberOfAdults": 1,
+    "numberOfChildren": 0
+  }'
+```
+
+```typescript TypeScript
+const res = await fetch('/api/affiliation/booking', {
+  method: 'POST',
+  credentials: 'include',
+  headers: {
+    'Content-Type': 'application/json',
+    'Client-Type': 'web',
+  },
+  body: JSON.stringify({
+    affiliatedClubId: 3,
+    affiliatedMembershipNo: 'RGC-0042',
+    selectedRoomIds: ['7'],
+    checkIn: '2025-09-01',
+    checkOut: '2025-09-03',
+    totalPrice: '12000',
+    paymentStatus: 'PAID',
+    paymentMode: 'CASH',
+    paidAmount: '12000',
+    numberOfAdults: 1,
+    numberOfChildren: 0,
+  }),
+});
+const booking = await res.json();
+```
+
+</CodeGroup>
+
+### Update Booking
+
+Updates an existing affiliated room booking. The `id` is passed as a URL path parameter; all other fields are from `UpdateAffiliatedRoomBookingDto` (which extends `AffiliatedRoomBookingDto` with a required `id` field in the body — but the controller uses the path param).
+
+```http
+PATCH /api/affiliation/booking/:id
+```
+
+<ParamField path="id" type="integer" required>
+  Numeric booking ID to update.
+</ParamField>
+
+Send a partial `AffiliatedRoomBookingDto` in the body with only the fields to change.
+
+```json Example — update payment
+{
+  "affiliatedClubId": 3,
+  "affiliatedMembershipNo": "RGC-0042",
+  "totalPrice": "12000",
+  "paymentStatus": "PAID",
+  "paymentMode": "CASH",
+  "paidAmount": "12000"
+}
+```
+
+<Note>
+  Room availability is re-validated on every update. If a room becomes unavailable between create and update, a `409 Conflict` is returned.
+</Note>
+
+---
+
+## Booking Statistics
+
+Returns aggregated booking stats for affiliated clubs over a date range. Requires `AFFILIATED_CLUBS` access.
+
+```http
+GET /api/affiliation/booking-stats?from=2025-01-01&to=2025-12-31
+```
+
+<ParamField query="from" type="string">
+  ISO date — start of reporting period.
+</ParamField>
+
+<ParamField query="to" type="string">
+  ISO date — end of reporting period.
+</ParamField>
+
+```typescript
+const res = await fetch(
+  '/api/affiliation/booking-stats?from=2025-01-01&to=2025-12-31',
+  {
+    credentials: 'include',
+    headers: { 'Client-Type': 'web' },
+  }
+);
+const stats = await res.json();
+```
+
+---
+
+## Cancellation Flow for Affiliated Bookings
+
+Affiliated room bookings follow the same cancellation workflow as regular room bookings. Use the booking controller's cancellation endpoints with `bookingFor=room_aff`:
+
+<Steps>
+
+<Step title="Request Cancellation">
+  Submit a cancellation request via `POST /api/booking/cancelReqBooking?bookingFor=room_aff&bookID=<id>&reason=<reason>`.
+</Step>
+
+<Step title="Review Request">
+  Admin fetches pending cancellation requests via `GET /api/affiliation/bookings?status=REQUESTS`.
+</Step>
+
+<Step title="Approve or Reject">
+  Admin processes the request via `PATCH /api/booking/updateCancellationReq?bookingFor=room_aff&bookID=<id>&status=APPROVED`.
+</Step>
+
+<Step title="Close Booking">
+  When an affiliated booking is checked out, close it via `POST /api/booking/close/booking?bookingFor=room_aff&bookID=<id>`. If the booking is overpaid, include the refund payload.
+</Step>
+
+</Steps>
+
+<Tip>
+  Affiliated room bookings are also included in the offline sync pipeline. Fetch pending sync records via `GET /api/booking/sync/affiliated-rooms` and acknowledge them via `POST /api/booking/sync/response` using `booking_type: "AFF_ROOM"`.
+</Tip>

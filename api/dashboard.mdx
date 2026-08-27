@@ -1,0 +1,189 @@
+---
+title: "Dashboard Statistics API — PSC ERP Operations"
+sidebarTitle: "Dashboard"
+description: "Retrieve aggregated club statistics including bookings, member counts, facility occupancy, sports, content, and revenue trends for any date range."
+---
+
+The Dashboard API provides a single, comprehensive snapshot of the club's operational health. It aggregates data from members, all booking facilities (rooms, halls, lawns, photoshoots), sports, affiliated clubs, content records, and payment vouchers. Administrators can narrow results to any custom date window; when no range is supplied the service defaults to the past six calendar months.
+
+<Note>
+  This endpoint requires the **Dashboard** module read permission. `SUPER_ADMIN` users always have access.
+</Note>
+
+## Get Dashboard Statistics
+
+<ParamField query="from" type="string">
+  Start of the date range in ISO 8601 format (e.g. `2024-01-01`). When omitted, defaults to the first day of the month six months ago.
+</ParamField>
+
+<ParamField query="to" type="string">
+  End of the date range in ISO 8601 format (e.g. `2024-06-30`). When omitted, defaults to the current date at `23:59:59`.
+</ParamField>
+
+```http
+GET /api/dashboard/stats?from=2024-01-01&to=2024-06-30
+Client-Type: web
+```
+
+The service queries every booking table where the primary date field falls within `[startDate, endDate]`. Room bookings use `checkIn`; all other facilities use `bookingDate`. Member stats are **absolute** (not date-scoped) and always reflect the current totals across all membership status values.
+
+### Date Range Behaviour
+
+| Scenario | `startDate` | `endDate` |
+|---|---|---|
+| Both `from` and `to` provided | `from` at `00:00:00` | `to` at `23:59:59` |
+| Neither provided | First day of 6-months-ago at `00:00:00` | Today at `23:59:59` |
+
+When the range is **32 days or fewer**, trend data is returned at **daily granularity**. For longer ranges, trend points are grouped by **month**.
+
+### Example Response
+
+```json
+{
+  "totalMembers": 1240,
+  "memberStats": {
+    "REGULAR": 980,
+    "ABSENT": 45,
+    "CANCELLED": 12,
+    "CLEAR": 120,
+    "DEFAULTER": 30,
+    "DIED": 8,
+    "HONORARY": 20,
+    "SUSPENDED": 15,
+    "TERMINATED": 10
+  },
+  "upcomingBookings": {
+    "room": 87,
+    "hall": 34,
+    "lawn": 12,
+    "photoshoot": 9
+  },
+  "occupancy": {
+    "room": 42.5,
+    "hall": 28.3,
+    "lawn": 15.0,
+    "photoshoot": 0
+  },
+  "sports": {
+    "total": 310,
+    "breakdown": [
+      { "name": "Tennis", "count": 120 },
+      { "name": "Swimming", "count": 90 },
+      { "name": "Squash", "count": 100 }
+    ]
+  },
+  "clubs": {
+    "total": 6,
+    "pendingRequests": 3
+  },
+  "content": {
+    "events": 5,
+    "announcements": 14,
+    "ads": 3
+  },
+  "vouchers": [
+    { "type": "ROOM", "count": 72 },
+    { "type": "HALL", "count": 28 }
+  ],
+  "paymentsUnpaid": 31,
+  "paymentsHalfPaid": 18,
+  "paymentsPaid": 93,
+  "monthlyTrend": [
+    { "month": "Jan '24", "bookings": 42, "revenue": 185000 },
+    { "month": "Feb '24", "bookings": 38, "revenue": 162000 }
+  ]
+}
+```
+
+### Response Fields
+
+<ResponseField name="totalMembers" type="number">
+  Absolute count of all member records regardless of status.
+</ResponseField>
+
+<ResponseField name="memberStats" type="object">
+  Map of each `MemberStatus` value to its current member count. Keys: `REGULAR`, `ABSENT`, `CANCELLED`, `CLEAR`, `DEFAULTER`, `DIED`, `HONORARY`, `SUSPENDED`, `TERMINATED`.
+</ResponseField>
+
+<ResponseField name="upcomingBookings" type="object">
+  Count of bookings whose primary date falls within the requested range, broken down by facility type (`room`, `hall`, `lawn`, `photoshoot`).
+</ResponseField>
+
+<ResponseField name="occupancy" type="object">
+  Approximate occupancy percentage for each facility type, calculated as `(bookings / (facilityCount × daysInRange)) × 100`. Photoshoot occupancy is always `0` because photoshoot slots use hourly rather than daily granularity.
+</ResponseField>
+
+<ResponseField name="sports" type="object">
+  <Expandable title="sports fields">
+    <ResponseField name="total" type="number">
+      Total count of active sport subscriptions.
+    </ResponseField>
+    <ResponseField name="breakdown" type="array">
+      Per-sport breakdown with `name` (string) and `count` (number) for each active subscription group.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="clubs" type="object">
+  <Expandable title="clubs fields">
+    <ResponseField name="total" type="number">Total active affiliated clubs.</ResponseField>
+    <ResponseField name="pendingRequests" type="number">Affiliated club requests created within the date range.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="content" type="object">
+  <Expandable title="content fields">
+    <ResponseField name="events" type="number">Events whose `startDate ≤ endDate` and `endDate ≥ startDate` (i.e., overlapping the range).</ResponseField>
+    <ResponseField name="announcements" type="number">Announcements created within the range.</ResponseField>
+    <ResponseField name="ads" type="number">Currently active promotional ads (not date-scoped).</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="vouchers" type="array">
+  Array of `{ type, count }` objects for each confirmed `PaymentVoucher` type issued within the range.
+</ResponseField>
+
+<ResponseField name="paymentsUnpaid" type="number">
+  Total bookings (all facilities combined) with `paymentStatus = UNPAID` within the range.
+</ResponseField>
+
+<ResponseField name="paymentsHalfPaid" type="number">
+  Total bookings with `paymentStatus = HALF_PAID` within the range.
+</ResponseField>
+
+<ResponseField name="paymentsPaid" type="number">
+  Total bookings with `paymentStatus = PAID` within the range.
+</ResponseField>
+
+<ResponseField name="monthlyTrend" type="array">
+  Time-series trend array. Each element has `month` (string label), `bookings` (integer), and `revenue` (number, summed from confirmed voucher amounts). Granularity is daily when the range ≤ 32 days, otherwise monthly.
+</ResponseField>
+
+## Code Examples
+
+<CodeGroup>
+```typescript TypeScript (fetch)
+const res = await fetch(
+  'https://admin.peshawarservicesclub.com/api/dashboard/stats?from=2024-01-01&to=2024-06-30',
+  {
+    credentials: 'include',
+    headers: { 'Client-Type': 'web' },
+  }
+);
+const stats = await res.json();
+console.log(stats.totalMembers, stats.monthlyTrend);
+```
+
+```typescript Axios
+import axios from 'axios';
+
+const { data } = await axios.get(
+  'https://admin.peshawarservicesclub.com/api/dashboard/stats',
+  {
+    params: { from: '2024-01-01', to: '2024-06-30' },
+    withCredentials: true,
+    headers: { 'Client-Type': 'web' },
+  }
+);
+```
+</CodeGroup>

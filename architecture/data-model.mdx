@@ -1,0 +1,343 @@
+---
+title: "PSC ERP Database Schema and Data Model"
+sidebarTitle: "Data Model"
+description: "Complete reference for every key Prisma model, enum, and relationship in the PSC ERP MySQL database — from members and admins to bookings, payments, and venues."
+---
+
+PSC ERP uses **Prisma ORM** backed by a **MySQL** database. The schema defines all entities for club management: members, admin users, four types of venue bookings, payment vouchers, sports subscriptions, and a full content management system. Every model includes `createdBy` and `updatedBy` audit fields (string references to admin name or `"system"`). All booking models additionally carry a set of `local_sync` fields that the mobile sync API uses to track which records need to be pulled by the native app.
+
+## Enums
+
+Enums are defined in Prisma and generated into the TypeScript client. They are used extensively across booking, payment, and member models.
+
+<Tabs>
+  <Tab title="Roles & Status">
+    | Enum | Values | Used On |
+    |---|---|---|
+    | `Role` | `SUPER_ADMIN`, `ADMIN` | `Admin.role` |
+    | `MemberStatus` | `REGULAR`, `ABSENT`, `CANCELLED`, `CLEAR`, `DEFAULTER`, `DIED`, `HONORARY`, `SUSPENDED`, `TERMINATED` | `Member.Actual_Status` |
+    | `RequestStatus` | `PENDING`, `APPROVED`, `REJECTED` | Cancellation request models |
+    | `FeedbackStatus` | `PENDING`, `IN_PROCESS`, `COMPLETED` | `Feedback.status` |
+  </Tab>
+  <Tab title="Payment">
+    | Enum | Values | Used On |
+    |---|---|---|
+    | `PaymentStatus` | `UNPAID`, `HALF_PAID`, `PAID`, `TO_BILL`, `ADVANCE_PAYMENT` | All booking models |
+    | `PaymentMode` | `CASH`, `ONLINE`, `CARD`, `CHECK`, `KUICKPAY` | `PaymentVoucher.payment_mode` |
+    | `VoucherType` | `FULL_PAYMENT`, `HALF_PAYMENT`, `REFUND`, `ADJUSTMENT`, `ADVANCE_PAYMENT`, `TO_BILL` | `PaymentVoucher.voucher_type` |
+    | `VoucherStatus` | `PENDING`, `CONFIRMED`, `CANCELLED`, `EXPIRED` | `PaymentVoucher.status` |
+    | `PaidBy` | `MEMBER`, `GUEST`, `FORCES` | All booking models |
+    | `Channel` | `ADMIN_PORTAL`, `KUICKPAY` | `PaymentVoucher.channel` |
+  </Tab>
+  <Tab title="Booking">
+    | Enum | Values | Used On |
+    |---|---|---|
+    | `BookingType` | `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`, `AFF_ROOM` | `PaymentVoucher.booking_type` |
+    | `BookingOpt` | `MORNING`, `EVENING`, `NIGHT`, `DAY` | Hall, lawn, and photoshoot time slots |
+    | `ChargeType` | `PER_DAY`, `PER_MONTH`, `PER_GAME`, `PER_HOUR` | `SportSubscription.chargeType`, `SportCharge.chargeType` |
+  </Tab>
+  <Tab title="System">
+    | Enum | Values | Used On |
+    |---|---|---|
+    | `RequestLogStatus` | `SUCCEED`, `FAILED` | `AdminRequestLog`, `MemberRequestLog` |
+    | `attemptStatus` | `SUCCESS`, `FAILURE` | ThrottleLog attempt entries |
+  </Tab>
+</Tabs>
+
+---
+
+## Core Identity Models
+
+### Admin
+
+Represents a portal user with an assigned role and a granular permissions blob. The `permissions` field stores a JSON object conforming to `PermissionMatrix` (version 2) — see the [Permissions](/architecture/permissions) page for the full structure.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | Auto-increment primary key |
+| `name` | `String` | Display name |
+| `email` | `String` | Unique login credential |
+| `password` | `String` | Bcrypt-hashed |
+| `biometricsKey` | `String?` | Public key for biometric login |
+| `role` | `Role` | `SUPER_ADMIN` or `ADMIN` (default `ADMIN`) |
+| `permissions` | `Json?` | `PermissionMatrix` v2 — null for `SUPER_ADMIN` |
+| `createdBy` / `updatedBy` | `String` | Audit trail |
+
+### Member
+
+The central membership record. All bookings, subscriptions, feedbacks, and notifications relate back to a Member via `Membership_No` (string) or `Sno` (integer primary key).
+
+| Field | Type | Notes |
+|---|---|---|
+| `Sno` | `Int` | Auto-increment PK used as FK in booking models |
+| `Membership_No` | `String` | Unique business key (e.g. `"PSC-1234"`) |
+| `Name` | `String` | Full name |
+| `Email` | `String?` | Unique; nullable for older records |
+| `Contact_No` | `String?` | Unique; nullable |
+| `Actual_Status` | `MemberStatus` | Official status (default `CLEAR`) |
+| `Status` | `String` | Operational flag (`"active"` / `"inactive"`) |
+| `Balance` | `Decimal?` | Running ledger balance |
+| `memberType` | `String` | `"CIVILIAN"` or military variants |
+| `FCMToken` | `String?` | Firebase push token for mobile app |
+| `sessionToken` | `String?` | UUID — single-device session enforcement |
+| `totalBookings` | `Int` | Denormalised count |
+| `drAmount` / `crAmount` | `Decimal` | Debit / credit totals |
+| `bookingAmountPaid` / `bookingAmountDue` / `bookingBalance` | `Int` | Payment aggregates |
+
+---
+
+## Venue & Facility Models
+
+### RoomType
+
+Defines pricing tiers for rooms. Each `Room` belongs to exactly one `RoomType`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `type` | `String` | Tier name (e.g. `"Standard"`, `"Suite"`) |
+| `priceMember` | `Decimal` | Nightly rate for members |
+| `priceGuest` | `Decimal` | Nightly rate for guests |
+| `priceForces` | `Decimal?` | Optional military rate |
+| `images` | `Json` | Array of image URLs |
+
+### Room
+
+Individual room inventory. A room is linked to many bookings via the `RoomOnBooking` join table (a single booking can include multiple rooms).
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `roomNumber` | `String` | Unique identifier (e.g. `"101"`) |
+| `roomTypeId` | `Int` | FK → `RoomType` |
+| `isActive` | `Boolean` | Soft-disable without deletion |
+| `isBooked` | `Boolean` | Denormalised state flag |
+| `isReserved` | `Boolean` | Denormalised state flag |
+
+### Hall
+
+Banquet or event hall. Supports three time slots (`MORNING`, `EVENING`, `NIGHT`) and tracks both member and guest pricing tiers.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `name` | `String` | Display name |
+| `capacity` | `Int` | Maximum guests |
+| `chargesMembers` | `Decimal` | Per-slot member rate |
+| `chargesGuests` | `Decimal` | Per-slot guest rate |
+| `chargesCorporate` | `Decimal` | Per-slot corporate rate |
+| `isExclusive` | `Boolean` | Flag for single-tenant bookings |
+| `isOutOfService` | `Boolean` | Marks hall as unavailable |
+| `images` | `Json` | Array of image URLs |
+
+### Lawn & LawnCategory
+
+Lawns are grouped by category (e.g. _Garden Lawn_, _Pool Lawn_). Each lawn has min/max guest constraints and three pricing tiers.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `lawnCategoryId` | `Int` | FK → `LawnCategory` |
+| `minGuests` / `maxGuests` | `Int` | Capacity bounds |
+| `memberCharges` / `guestCharges` / `corporateCharges` | `Decimal` | Rate tiers |
+| `isOutOfService` | `Boolean` | Availability flag |
+
+### Photoshoot
+
+Studio or location available for photoshoot bookings. Shares the same three pricing tiers as other venues.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `description` | `String?` | Optional text description |
+| `memberCharges` / `guestCharges` / `corporateCharges` | `Decimal` | Rate tiers |
+| `images` | `Json` | Array of image URLs |
+
+### Sport & SportCharge
+
+Sports activities with per-activity pricing variants (`PER_DAY`, `PER_MONTH`, `PER_GAME`, `PER_HOUR`). Timing schedules for Gents and Ladies are stored as JSON objects keyed by day-of-week.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `activity` | `String` | Sport name |
+| `timing` | `Json?` | `{ monday: { open, close, isClosed }, … }` |
+| `timingLadies` | `Json?` | Separate ladies timing schedule |
+| `dressCodeDos` / `dressCodeDonts` | `String?` | Rich text (LongText) |
+
+### AffiliatedClub
+
+Partner clubs whose members can book PSC rooms via the affiliated booking flow (`AffClubBooking`).
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `name` | `String` | Club display name |
+| `location` | `String?` | Address or city |
+| `isActive` | `Boolean` | Soft disable |
+
+---
+
+## Booking Models
+
+All four venue booking models share a common set of financial fields (`totalPrice`, `paidAmount`, `pendingAmount`, `paymentStatus`), guest details (`guestName`, `guestContact`, `guestCNIC`), lifecycle flags (`isConfirmed`, `isCancelled`, `isClosed`), and **`local_sync` fields** used by the mobile sync API.
+
+### local_sync Fields (all booking models)
+
+```prisma
+local_sync         Int       @default(0)   // 0 = unsynced, 1 = synced
+local_sync_id      String?                 // UUID assigned by mobile
+local_sync_status  Int?                    // sync result code
+sync_datetime      DateTime?               // timestamp of last sync
+local_sync_message String?   @db.Text     // error or status message
+```
+
+<Note>
+  The `local_sync` column is indexed on all booking tables (`@@index([local_sync])`). The mobile sync API queries `WHERE local_sync = 0` to efficiently find records that need to be delivered to the app.
+</Note>
+
+### RoomBooking
+
+Supports multi-room bookings via the `RoomOnBooking` join table. Each room's price is snapshotted at booking time in `priceAtBooking`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `Membership_No` | `String` | FK → `Member` |
+| `rooms` | `RoomOnBooking[]` | Many-to-many join with price snapshot |
+| `checkIn` / `checkOut` | `DateTime` | Booking dates |
+| `pricingType` | `String` | `"member"` / `"guest"` / `"forces"` |
+| `paidBy` | `PaidBy` | `MEMBER`, `GUEST`, or `FORCES` |
+| `extraCharges` | `Json?` | `[{ head: string, amount: number }]` |
+| `refundAmount` | `Decimal` | Calculated on cancellation |
+
+### HallBooking
+
+Supports multi-day bookings with per-day slot detail stored in `bookingDetails`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `memberId` | `Int` | FK → `Member.Sno` |
+| `hallId` | `Int` | FK → `Hall` |
+| `bookingDate` / `endDate` | `DateTime` | Start and end dates |
+| `numberOfDays` | `Int` | Duration |
+| `bookingDetails` | `Json` | `[{ date, timeSlot }]` per-day breakdown |
+| `bookingTime` | `BookingOpt` | Default slot (`MORNING`/`EVENING`/`NIGHT`) |
+| `eventType` | `String` | E.g. `"Wedding"`, `"Corporate"` |
+
+### LawnBooking
+
+Similar structure to `HallBooking` with per-day slot and event type stored in `bookingDetails`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `memberId` | `Int` | FK → `Member.Sno` |
+| `lawnId` | `Int` | FK → `Lawn` |
+| `guestsCount` | `Int` | Expected attendance |
+| `bookingDetails` | `Json` | `[{ date, timeSlot, eventType }]` |
+
+### PhotoshootBooking
+
+Hour-granular booking with explicit `startTime` and `endTime` per session.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `memberId` | `Int` | FK → `Member.Sno` |
+| `photoshootId` | `Int` | FK → `Photoshoot` |
+| `startTime` / `endTime` | `DateTime` | Session window |
+| `groomName` / `brideName` | `String?` | Optional wedding metadata |
+| `bookingDetails` | `Json?` | `[{ date, timeSlot }]` |
+
+### SportSubscription
+
+Tracks ongoing sports memberships. Unlike venue bookings, sport subscriptions do not use the `local_sync` pattern.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `memberId` | `Int` | FK → `Member.Sno` |
+| `sportId` | `Int` | FK → `Sport` |
+| `chargeType` | `ChargeType` | Billing frequency |
+| `startDate` / `endDate` | `DateTime` | Subscription window |
+| `totalPaid` | `Decimal` | Running total collected |
+| `isActive` | `Boolean` | Current status |
+
+---
+
+## Payment Model
+
+### PaymentVoucher
+
+Central payment record linking any booking to a financial transaction. Supports both admin-portal cash/card/cheque payments and online KuickPay gateway webhooks.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | `Int` | PK |
+| `consumer_number` | `String` | Unique consumer-facing reference |
+| `voucher_no` | `String?` | Unique printed voucher number |
+| `booking_type` | `BookingType?` | Which booking domain |
+| `booking_id` | `Int?` | FK into the relevant booking table |
+| `membership_no` | `String` | Paying member reference |
+| `amount` | `Decimal` | Payment amount |
+| `payment_mode` | `PaymentMode` | `CASH`, `CARD`, `CHECK`, `ONLINE`, `KUICKPAY` |
+| `channel` | `Channel?` | `ADMIN_PORTAL` or `KUICKPAY` |
+| `invoice_no` | `String?` | KuickPay `InvoiceNumber` |
+| `transaction_id` | `String?` | KuickPay `TransactionId` |
+| `gateway_meta` | `Json?` | Full KuickPay webhook payload |
+| `voucher_type` | `VoucherType` | Payment classification |
+| `status` | `VoucherStatus` | Lifecycle state (default `PENDING`) |
+| `expiresAt` | `DateTime?` | For time-limited advance vouchers |
+| `issued_by` | `String?` | Admin name or `"system"` |
+
+---
+
+## Affiliated Club Booking
+
+`AffClubBooking` mirrors `RoomBooking` but is keyed by `affiliatedClubId` and `affiliatedMembershipNo` instead of a PSC membership. It also carries the full `local_sync` field set and uses `AffClubBookingRoom` as a join table for multi-room selection.
+
+---
+
+## Holding Models
+
+Each bookable venue type (`Room`, `Hall`, `Lawn`) has a corresponding holdings model (`roomHoldings`, `hallHoldings`, `lawnHoldings`) used by the mobile app to temporarily reserve a slot before committing a booking. Holdings include a `holdExpiry` datetime after which the Schedular module automatically releases them.
+
+---
+
+## Content & CMS Models
+
+| Model | Purpose |
+|---|---|
+| `Event` | Club events with date range, venue, and image gallery |
+| `Announcement` | Time-sensitive club announcements |
+| `ClubRule` | Rich-text rules per venue type (`CLUB`, `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`) |
+| `AboutUs` | Long-form club info (single row, LongText) |
+| `ClubHistory` | Historical entries with optional images |
+| `PromotionalAd` | Image-based promotional banners |
+| `ContactUs` | Contact categories with phone number arrays and operating hours |
+
+## Messing (Menu) Models
+
+A three-level hierarchy for the club restaurant menu:
+
+```
+MessingCategory  →  MessingSubCategory  →  MessingItem (name, price)
+```
+
+## Notification & Activity Models
+
+| Model | Purpose |
+|---|---|
+| `Notification` | Broadcast push notification with FCM delivery tracking via `deliveredNotis` |
+| `ActivityNotification` | Admin-facing activity feed entry (module, eventType, title, deepLink) |
+| `ActivityNotificationRecipient` | Per-admin read/unread state for each activity notification |
+
+## Request Logging & Throttling
+
+| Model | Purpose |
+|---|---|
+| `AdminRequestLog` | One row per authenticated admin API call; updated to `FAILED` on error |
+| `MemberRequestLog` | One row per authenticated member API call; updated to `FAILED` on error |
+| `ThrottleLog` | Login attempt tracking per email with recent attempt history as JSON |

@@ -1,0 +1,282 @@
+---
+title: "PSC ERP Role-Based Access Control System"
+sidebarTitle: "Permissions"
+description: "How PSC ERP implements RBAC: two roles, 27 permission modules, the PermissionMatrix JSON format, guard execution order, and decorator usage on controller routes."
+---
+
+PSC ERP uses a two-tier role-based access control system. Every API route that requires authentication is protected by a chain of two guards — `JwtAccGuard` followed by `PermissionsGuard` — applied together through the `@ModuleAccess()` decorator. The system is intentionally coarse-grained at the role level (`SUPER_ADMIN` bypasses everything) and fine-grained at the action level for `ADMIN` users, who receive an explicit allow-list stored as a JSON column on their `Admin` record.
+
+## Roles
+
+<CardGroup cols={2}>
+  <Card title="SUPER_ADMIN" icon="crown">
+    **Bypasses all permission checks.** The `PermissionsGuard` returns `true` immediately after confirming the admin's role is `SUPER_ADMIN`. No `permissions` JSON is evaluated. Intended for the club system owner or IT administrator.
+  </Card>
+  <Card title="ADMIN" icon="user-shield">
+    **Subject to granular permission checks.** Access to each module+action combination must be explicitly granted. Permissions are stored as a `PermissionMatrix` JSON object on the `Admin.permissions` column and evaluated on every request.
+  </Card>
+</CardGroup>
+
+<Note>
+  The `RolesEnum` in source also defines a `MEMBER` value (`'member'`) used by the mobile app's JWT flow. Members are never granted admin portal access and are handled by separate member-scoped guards.
+</Note>
+
+---
+
+## Permission Matrix Format
+
+Admin permissions are stored as a structured JSON blob on `Admin.permissions`. The current schema is **version 2**, identified by the `version: 2` field.
+
+```typescript
+// psc-backend/src/common/utils/permissions.ts
+type PermissionAction = 'read' | 'create' | 'update' | 'delete';
+
+type PermissionActionMap = Record<PermissionAction, boolean>;
+
+type PermissionMatrix = {
+  version: 2;
+  modules: Partial<Record<ModuleKey, PermissionActionMap>>;
+};
+```
+
+A concrete example for an admin with read access to Members and full CRUD on Room Bookings:
+
+```json
+{
+  "version": 2,
+  "modules": {
+    "Members": {
+      "read": true,
+      "create": false,
+      "update": false,
+      "delete": false
+    },
+    "Room Bookings": {
+      "read": true,
+      "create": true,
+      "update": true,
+      "delete": true
+    }
+  }
+}
+```
+
+<Warning>
+  Only actions listed in `MODULE_CAPABILITIES` for a given module key are honoured. If an action is `true` in the JSON but is not in the module's capability set (e.g. `create: true` on `Dashboard` which only allows `read`), `normalizePermissionMatrix` will force it to `false`. This prevents privilege escalation through invalid payloads.
+</Warning>
+
+---
+
+## Module Capabilities Reference
+
+The `MODULE_CAPABILITIES` constant defines the maximum set of actions that can ever be granted per module. The permission matrix for any admin can only grant a **subset** of these actions.
+
+| Module Key | Allowed Actions |
+|---|---|
+| `Dashboard` | `read` |
+| `Bookings` | `read` |
+| `Calendar` | `read` |
+| `Notifications` | `read`, `create`, `delete` |
+| `Members` | `read`, `create`, `update`, `delete` |
+| `Rooms` | `read`, `create`, `update`, `delete` |
+| `Room Types` | `read`, `create`, `update`, `delete` |
+| `Room Bookings` | `read`, `create`, `update`, `delete` |
+| `Halls` | `read`, `create`, `update`, `delete` |
+| `Hall Bookings` | `read`, `create`, `update`, `delete` |
+| `Lawns` | `read`, `create`, `update`, `delete` |
+| `Lawn Categories` | `read`, `create`, `update`, `delete` |
+| `Lawn Bookings` | `read`, `create`, `update`, `delete` |
+| `Photoshoot` | `read`, `create`, `update`, `delete` |
+| `Photoshoot Bookings` | `read`, `create`, `update`, `delete` |
+| `Sports` | `read`, `create`, `update`, `delete` |
+| `Accounts` | `read`, `create`, `update`, `delete` |
+| `Affiliated Clubs` | `read`, `create`, `update`, `delete` |
+| `Contents` | `read`, `create`, `update`, `delete` |
+| `Admin Reservations` | `read`, `update` |
+| `Messing` | `read`, `create`, `update`, `delete` |
+| `Admins` | `read`, `create`, `update`, `delete` |
+| `Feedback` | `read` |
+| `Search` | `read` |
+| `Room Reports` | `read` |
+| `Hall Reports` | `read` |
+| `Photoshoot Reports` | `read` |
+
+<Tip>
+  The `Admin Reservations` module intentionally omits `create` and `delete` — reservations are created inline from the hall/room/lawn reservation forms and removed only via update workflows.
+</Tip>
+
+---
+
+## Decorators
+
+### `@ModuleAccess(...modules)`
+
+The primary decorator applied at the **controller class** or **route handler** level. It composes three decorators into one call:
+
+1. `UseGuards(JwtAccGuard, PermissionsGuard)` — installs both guards in order
+2. `Permissions(...modules)` — stores the required module names in route metadata via `SetMetadata`
+
+```typescript
+// psc-backend/src/common/decorators/module-access.decorator.ts
+export const ModuleAccess = (...modules: string[]) =>
+  applyDecorators(
+    UseGuards(JwtAccGuard, PermissionsGuard),
+    Permissions(...modules),
+  );
+```
+
+**Usage on a controller:**
+
+```typescript
+@Controller('rooms')
+@ModuleAccess(MODULES.ROOMS)
+export class RoomController {
+  @Get()
+  findAll() { /* requires Rooms → read */ }
+
+  @Post()
+  create() { /* requires Rooms → create */ }
+
+  @Delete(':id')
+  remove() { /* requires Rooms → delete */ }
+}
+```
+
+The action is automatically inferred from the HTTP method:
+
+| HTTP Method | Inferred Action |
+|---|---|
+| `GET` | `read` |
+| `POST` | `create` |
+| `PATCH` / `PUT` | `update` |
+| `DELETE` | `delete` |
+
+### `@ActionAccess(action)`
+
+Re-exported as `ActionAccess` from the module-access decorator file. Overrides the HTTP-method inference to pin a specific action regardless of the HTTP verb. Use this when a `POST` endpoint performs a read-only lookup, or when an endpoint semantics differ from the HTTP method convention.
+
+```typescript
+// psc-backend/src/common/decorators/module-access.decorator.ts
+export const ActionAccess = PermissionActionAccess;
+// → SetMetadata(PERMISSION_ACTION_KEY, action)
+```
+
+**Usage:**
+
+```typescript
+@Post('search')
+@ActionAccess('read')          // POST verb but read-only semantics
+search(@Body() dto: SearchDto) { ... }
+```
+
+### `@UpsertAccess(field?)`
+
+Used for endpoints that behave as either `create` or `update` based on the presence of a body field (typically `id`). The guard checks `request.body[field]` — if truthy, `update` is required; otherwise `create`.
+
+```typescript
+export const UpsertAccess = PermissionUpsertAccess;
+// → SetMetadata(PERMISSION_UPSERT_FIELD_KEY, field)
+```
+
+**Usage:**
+
+```typescript
+@Post('upsert')
+@UpsertAccess('id')   // create if body.id absent, update if body.id present
+upsert(@Body() dto: UpsertDto) { ... }
+```
+
+---
+
+## Guard Execution Pipeline
+
+When a request hits a route decorated with `@ModuleAccess()`, the following sequence runs in order:
+
+<Steps>
+  <Step title="JwtAccGuard">
+    Validates the `access_token` httpOnly cookie (or Bearer token for mobile). Decodes the JWT and attaches a minimal `{ id, role }` user object to `request.user`. Throws `401 Unauthorized` if the token is missing, expired, or invalid.
+  </Step>
+  <Step title="PermissionsGuard — read metadata">
+    Uses the NestJS `Reflector` to read the `PERMISSIONS_KEY` metadata (module names) and optionally `PERMISSION_ACTION_KEY` or `PERMISSION_UPSERT_FIELD_KEY` from the current handler and class.
+  </Step>
+  <Step title="PermissionsGuard — load admin from DB">
+    Fetches the live `Admin` record from the database using `request.user.id`. This ensures that permission changes take effect immediately without requiring re-login. Throws `401` if the admin no longer exists.
+  </Step>
+  <Step title="PermissionsGuard — SUPER_ADMIN fast path">
+    If `admin.role === 'SUPER_ADMIN'`, returns `true` immediately. The permissions JSON is never evaluated.
+  </Step>
+  <Step title="PermissionsGuard — resolve required action">
+    Determines the required action in priority order:
+    1. `PERMISSION_UPSERT_FIELD_KEY` — dynamic create/update based on body field
+    2. `PERMISSION_ACTION_KEY` — explicit override from `@ActionAccess()`
+    3. Inferred from HTTP method (`GET→read`, `POST→create`, `PATCH/PUT→update`, `DELETE→delete`)
+  </Step>
+  <Step title="PermissionsGuard — evaluate matrix">
+    Calls `hasPermissionAction(admin.permissions, requiredModules, requiredAction)`. This normalises the raw JSON through `normalizePermissionMatrix`, then checks if **any** of the listed module names grants the required action. If satisfied, returns `true`; otherwise throws `403 Forbidden` with a message identifying the missing action and module.
+  </Step>
+</Steps>
+
+---
+
+## Permission Normalisation
+
+The `normalizePermissionMatrix` utility ensures the stored JSON is always safe to evaluate — it strips any module keys not present in `MODULE_CAPABILITIES` and forces any action that the module does not support back to `false`.
+
+```typescript
+// psc-backend/src/common/utils/permissions.ts
+export const normalizePermissionMatrix = (rawPermissions: unknown): PermissionMatrix => {
+  const matrix: PermissionMatrix = { version: 2, modules: {} };
+  if (!isV2PermissionPayload(rawPermissions)) return matrix;
+
+  const rawModules = (rawPermissions as { modules: Record<string, unknown> }).modules;
+  Object.entries(rawModules).forEach(([moduleName, rawActions]) => {
+    if (!(moduleName in MODULE_CAPABILITIES)) return; // drop unknown modules
+    matrix.modules[moduleName as ModuleKey] = PERMISSION_ACTIONS.reduce(
+      (normalized, action) => {
+        normalized[action] =
+          MODULE_CAPABILITIES[moduleName as ModuleKey].includes(action) &&
+          rawActions[action] === true; // only allow if capability exists
+        return normalized;
+      },
+      emptyActions(),
+    );
+  });
+  return matrix;
+};
+```
+
+---
+
+## Multi-Module Access
+
+`@ModuleAccess()` accepts multiple module names. The guard passes if the admin has the required action on **any one** of the listed modules. This is useful for routes that sit at the intersection of two domains:
+
+```typescript
+@Get('overview')
+@ModuleAccess(MODULES.DASHBOARD, MODULES.BOOKINGS)
+getOverview() {
+  // Accessible if admin has read on Dashboard OR read on Bookings
+}
+```
+
+---
+
+## Storing and Validating Permissions
+
+When an `ADMIN` account is created or updated, the payload's `permissions` field is validated with `isValidPermissionPayload` before being written to the database. This checks:
+
+- The payload is a `version: 2` object with a `modules` key
+- Every module key is a known entry in `MODULE_CAPABILITIES`
+- Every action key within a module is one of `read | create | update | delete`
+- No action is set to `true` for a capability the module does not support
+
+```typescript
+// Validation before saving to Admin.permissions
+if (!isValidPermissionPayload(dto.permissions)) {
+  throw new BadRequestException('Invalid permission payload');
+}
+```
+
+<Info>
+  `SUPER_ADMIN` accounts typically have `permissions: null`. The guards handle this correctly — the `SUPER_ADMIN` fast path exits before the JSON is ever read.
+</Info>

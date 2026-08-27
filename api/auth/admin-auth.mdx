@@ -1,0 +1,501 @@
+---
+title: "Admin Authentication API — PSC ERP Reference"
+sidebarTitle: "Admin Auth"
+description: "Cookie-based JWT login, token refresh, session inspection, and full admin lifecycle management for the PSC ERP admin portal."
+---
+
+The admin authentication system protects every management function in the PSC ERP admin portal. It uses a dual-token strategy — a short-lived `access_token` (12 hours) and a long-lived `refresh_token` (30 days) — delivered as `httpOnly` cookies on web clients. Role-based access is enforced through two roles: `SUPER_ADMIN`, which bypasses all permission checks, and `ADMIN`, which is governed by a per-module permission matrix. All requests from the web portal must include `Client-Type: web` and `credentials: include`; omitting these headers causes the server to respond with JSON tokens instead of setting cookies.
+
+<Info>
+  **Base URL** — `https://admin.peshawarservicesclub.com/api` (production) or `http://localhost:3000/api` (local dev). Every route below is relative to this base. All web requests must carry `Content-Type: application/json`, `Client-Type: web`, and `credentials: include`.
+</Info>
+
+---
+
+## Session & Token Lifecycle
+
+When an admin logs in successfully the server signs two JWTs and writes them as cookies:
+
+| Cookie | Max-Age | Secret env var |
+|---|---|---|
+| `access_token` | 12 hours (`ACCESS_TOKEN_COOKIE_MAX_AGE`) | `JWT_ACCESS_SECRET` |
+| `refresh_token` | 30 days (`REFRESH_TOKEN_COOKIE_MAX_AGE`) | `JWT_REFRESH_SECRET` |
+
+Both cookies are `httpOnly`, `sameSite: strict`, and `secure` in production. The admin portal calls `GET /api/auth/user-who` on every page load to verify the session; if the access token has expired, the portal calls `POST /api/auth/refresh-tokens` (which reads the refresh cookie) before retrying.
+
+---
+
+## Endpoints
+
+### POST /api/auth/login/admin
+
+Authenticates an admin with email and password. On success the server issues two httpOnly JWT cookies (`access_token`, `refresh_token`) for web clients and returns `{ "message": "Login successful" }`.
+
+<Warning>
+  **Rate limit:** 5 requests per 60 seconds, keyed on the `email` field. Exceeding this limit returns `429 Too Many Requests` with the message `Too many attempts on /api/auth/login/admin. Please try again after 60 seconds.`
+</Warning>
+
+**Request body**
+
+<ParamField body="email" type="string" required>
+  The admin's registered email address. Must match the pattern enforced by `EMAIL_WITH_MIN_LOCAL_PATTERN` — a valid RFC-5321 address with at least 2 characters in the local part.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  The admin's password (minimum 6 characters).
+</ParamField>
+
+**Responses**
+
+<ResponseField name="message" type="string">
+  `"Login successful"` — two httpOnly cookies are also set in the `Set-Cookie` response headers.
+</ResponseField>
+
+<CodeGroup>
+```bash cURL (web)
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/login/admin \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  -c cookies.txt \
+  -d '{"email": "admin@psc.com", "password": "secret123"}'
+```
+
+```bash cURL (mobile / bearer)
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/login/admin \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: mobile" \
+  -d '{"email": "admin@psc.com", "password": "secret123"}'
+# Returns: { "access_token": "...", "refresh_token": "..." }
+```
+
+```ts TypeScript (admin portal)
+const response = await axios.post(
+  "https://admin.peshawarservicesclub.com/api/auth/login/admin",
+  { email: "admin@psc.com", password: "secret123" },
+  {
+    withCredentials: true,
+    headers: { "Client-Type": "web", "Content-Type": "application/json" },
+  }
+);
+// response.data → { message: "Login successful" }
+```
+</CodeGroup>
+
+---
+
+### POST /api/auth/logout
+
+Clears the `access_token` and `refresh_token` cookies for web clients. No request body is required. This endpoint does not validate any JWT; it simply calls `res.clearCookie()` and returns a success message.
+
+**Responses**
+
+<ResponseField name="message" type="string">
+  `"Logout successful"`
+</ResponseField>
+
+```bash cURL
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/logout \
+  -H "Client-Type: web" \
+  -b cookies.txt -c cookies.txt
+```
+
+---
+
+### POST /api/auth/refresh-tokens
+
+Issues a fresh `access_token` and `refresh_token` pair using the `refresh_token` cookie. Requires a valid, non-expired refresh JWT in the cookie (guarded by `JwtRefGuard`).
+
+<Note>
+  For web clients the new tokens are written back as httpOnly cookies and the body returns `{ "message": "Login successful" }`. For mobile clients (`Client-Type: mobile`) the tokens are returned in the JSON body.
+</Note>
+
+**Responses**
+
+<Tabs>
+  <Tab title="Web (cookie)">
+    <ResponseField name="message" type="string">
+      `"Login successful"` — new cookies are set via `Set-Cookie` headers.
+    </ResponseField>
+  </Tab>
+  <Tab title="Mobile (bearer)">
+    <ResponseField name="access_token" type="string">
+      Freshly signed access JWT, valid for 12 hours.
+    </ResponseField>
+    <ResponseField name="refresh_token" type="string">
+      Freshly signed refresh JWT, valid for 30 days.
+    </ResponseField>
+  </Tab>
+</Tabs>
+
+```bash cURL
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/refresh-tokens \
+  -H "Client-Type: web" \
+  -b cookies.txt -c cookies.txt
+```
+
+---
+
+### GET /api/auth/user-who
+
+Returns the identity and permission matrix of the currently authenticated user. Protected by `JwtAccGuard`. The admin portal calls this on every page load to hydrate the session context.
+
+For **admin/super-admin callers** the server re-fetches the admin record from the database so that any permission changes made since the token was issued are reflected immediately. For **member callers** it also runs a [single-device session check](#single-device-session-enforcement) and silently rotates the FCM token if a `fcmToken` query parameter is provided.
+
+<ParamField query="fcmToken" type="string">
+  Optional. If provided and different from the value stored in the database, the server silently updates the FCM token without invalidating the session. Used by the mobile app on Firebase token rotation.
+</ParamField>
+
+**Responses**
+
+<Tabs>
+  <Tab title="Admin / Super Admin">
+    <ResponseField name="id" type="number">
+      The admin's database primary key.
+    </ResponseField>
+    <ResponseField name="name" type="string">
+      Display name of the admin.
+    </ResponseField>
+    <ResponseField name="role" type="string">
+      Either `"SUPER_ADMIN"` or `"ADMIN"`.
+    </ResponseField>
+    <ResponseField name="permissions" type="object">
+      A normalized `PermissionMatrix` (`version: 2`) with a `modules` map. Each key is a module name; the value is `{ read, create, update, delete }` booleans.
+    </ResponseField>
+  </Tab>
+  <Tab title="Member">
+    <ResponseField name="id" type="string">
+      The member's `Membership_No`.
+    </ResponseField>
+    <ResponseField name="name" type="string">
+      The member's display name.
+    </ResponseField>
+    <ResponseField name="FCMToken" type="string | null">
+      The active FCM push token (updated silently if `fcmToken` query param differs).
+    </ResponseField>
+    <ResponseField name="role" type="string">
+      `"member"`
+    </ResponseField>
+    <ResponseField name="permissions" type="any">
+      Permissions embedded in the JWT at login time.
+    </ResponseField>
+  </Tab>
+</Tabs>
+
+<CodeGroup>
+```bash cURL
+curl -s https://admin.peshawarservicesclub.com/api/auth/user-who \
+  -H "Client-Type: web" \
+  -b cookies.txt
+```
+
+```ts TypeScript (admin portal)
+const data = await axios.get(
+  "https://admin.peshawarservicesclub.com/api/auth/user-who",
+  {
+    withCredentials: true,
+    headers: { "Client-Type": "web", "Content-Type": "application/json" },
+  }
+);
+// data → { id, name, role, permissions: { version: 2, modules: { ... } } }
+```
+</CodeGroup>
+
+**Permission matrix shape**
+
+```json Example permissions object
+{
+  "version": 2,
+  "modules": {
+    "Members": { "read": true, "create": true, "update": true, "delete": false },
+    "Bookings": { "read": true, "create": false, "update": false, "delete": false },
+    "Admins":   { "read": false, "create": false, "update": false, "delete": false }
+  }
+}
+```
+
+<Note>
+  `SUPER_ADMIN` accounts skip all module permission checks — the guard returns `true` immediately after confirming the role. The permissions object is still returned for UI use.
+</Note>
+
+---
+
+## Admin Lifecycle Endpoints
+
+All admin lifecycle endpoints are guarded by `@ModuleAccess(MODULES.ADMINS)`, which chains `JwtAccGuard` → `PermissionsGuard`. `SUPER_ADMIN` passes automatically; `ADMIN` accounts require `create`/`update`/`delete` permission on the **Admins** module respectively.
+
+### POST /api/auth/create/super-admin
+
+Bootstraps the very first `SUPER_ADMIN` account. **No authentication is required.** If a `SUPER_ADMIN` already exists the server responds with `403 Forbidden`. This endpoint should be called exactly once during initial deployment.
+
+<Warning>
+  This endpoint is intentionally open (no JWT guard). Secure your deployment environment so it cannot be called by anonymous external traffic after the initial bootstrap.
+</Warning>
+
+**Request body**
+
+<ParamField body="name" type="string" required>
+  Display name for the super admin.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  Unique email address. Validated against `EMAIL_WITH_MIN_LOCAL_PATTERN`.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  Minimum 6 characters. Stored as a bcrypt hash (10 rounds).
+</ParamField>
+
+<ParamField body="role" type="string">
+  Must be `"SUPER_ADMIN"` or `"ADMIN"`. Defaults to `"ADMIN"` if omitted, but this endpoint will always force `role: "SUPER_ADMIN"` in the service layer.
+</ParamField>
+
+**Responses**
+
+<ResponseField name="id" type="number">Database-assigned primary key.</ResponseField>
+<ResponseField name="name" type="string">Name as provided.</ResponseField>
+<ResponseField name="email" type="string">Email as provided.</ResponseField>
+<ResponseField name="role" type="string">`"SUPER_ADMIN"`</ResponseField>
+<ResponseField name="createdAt" type="string">ISO 8601 timestamp.</ResponseField>
+
+```bash cURL
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/create/super-admin \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Club Admin","email":"superadmin@psc.com","password":"StrongPass1","role":"SUPER_ADMIN"}'
+```
+
+---
+
+### POST /api/auth/create/admin
+
+Creates a new `ADMIN` (or another `SUPER_ADMIN`) account. Requires an authenticated `SUPER_ADMIN` session. Only a `SUPER_ADMIN` can assign the `SUPER_ADMIN` role or create another `SUPER_ADMIN` — passing `role: "SUPER_ADMIN"` from an `ADMIN` account returns `403 Forbidden`.
+
+**Request body**
+
+<ParamField body="name" type="string" required>
+  Display name of the new admin.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  Must be unique. Duplicate email returns `400 Bad Request`.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  Minimum 6 characters. Hashed with bcrypt (10 rounds).
+</ParamField>
+
+<ParamField body="role" type="string">
+  `"ADMIN"` (default) or `"SUPER_ADMIN"` (super admin caller only).
+</ParamField>
+
+<ParamField body="permissions" type="object">
+  A valid `PermissionMatrix` (`version: 2`) object. Omitting this field leaves permissions as `null` (no access except for SUPER_ADMIN). Invalid payloads return `400 Bad Request`.
+
+  ```json Example
+  {
+    "version": 2,
+    "modules": {
+      "Members":  { "read": true,  "create": true,  "update": true,  "delete": false },
+      "Bookings": { "read": true,  "create": false, "update": false, "delete": false }
+    }
+  }
+  ```
+</ParamField>
+
+---
+
+### PATCH /api/auth/update/admin
+
+Updates an existing admin's fields. Pass the target admin's numeric ID as a query parameter.
+
+<ParamField query="adminID" type="number" required>
+  Numeric primary key of the admin to update.
+</ParamField>
+
+**Request body** — all fields optional:
+
+<ParamField body="name" type="string">New display name.</ParamField>
+<ParamField body="email" type="string">New unique email.</ParamField>
+<ParamField body="password" type="string">New password — automatically re-hashed.</ParamField>
+<ParamField body="role" type="string">Role change. Only `SUPER_ADMIN` can escalate to `SUPER_ADMIN`.</ParamField>
+<ParamField body="updates" type="object">
+  Nested object for permission changes. Include a `permissions` key with a valid `PermissionMatrix`. Permissions are only modified when this key is explicitly present.
+  ```json
+  { "updates": { "permissions": { "version": 2, "modules": { "Members": { "read": true, "create": false, "update": false, "delete": false } } } } }
+  ```
+</ParamField>
+
+```bash cURL
+curl -s -X PATCH \
+  "https://admin.peshawarservicesclub.com/api/auth/update/admin?adminID=3" \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  -b cookies.txt \
+  -d '{"name": "Updated Name"}'
+```
+
+---
+
+### DELETE /api/auth/remove/admin
+
+Permanently deletes an admin record. Only a `SUPER_ADMIN` can delete another `SUPER_ADMIN` account.
+
+<ParamField query="adminID" type="number" required>
+  Numeric primary key of the admin to delete.
+</ParamField>
+
+<Warning>
+  Deletion is permanent — there is no soft-delete. All associated room, hall, lawn, and photoshoot reservations made by this admin will have their `reservedBy` foreign key orphaned unless handled separately.
+</Warning>
+
+```bash cURL
+curl -s -X DELETE \
+  "https://admin.peshawarservicesclub.com/api/auth/remove/admin?adminID=3" \
+  -H "Client-Type: web" \
+  -b cookies.txt
+```
+
+---
+
+### GET /api/auth/admins
+
+Returns a list of all admin accounts. Only `id`, `name`, `email`, and `role` are projected — passwords and permissions are excluded.
+
+**Responses**
+
+<ResponseField name="(array)" type="Admin[]">
+  An array of admin summary objects.
+
+  <Expandable title="Admin object fields">
+    <ResponseField name="id" type="number">Database primary key.</ResponseField>
+    <ResponseField name="name" type="string">Display name.</ResponseField>
+    <ResponseField name="email" type="string">Email address.</ResponseField>
+    <ResponseField name="role" type="string">`"SUPER_ADMIN"` or `"ADMIN"`.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+```bash cURL
+curl -s https://admin.peshawarservicesclub.com/api/auth/admins \
+  -H "Client-Type: web" \
+  -b cookies.txt
+```
+
+---
+
+### GET /api/auth/reservations
+
+Retrieves all reservations made by a given admin, optionally filtered to a date range. Returns reservations across all four resource types: rooms, halls, lawns, and photoshoots. Results are sorted by `startTime` descending.
+
+Guarded by `@ModuleAccess(MODULES.ADMIN_RESERVATIONS)` — requires `read` permission on **Admin Reservations** (or `SUPER_ADMIN` role).
+
+<ParamField query="adminId" type="number" required>
+  Numeric ID of the admin whose reservations to retrieve.
+</ParamField>
+
+<ParamField query="fromDate" type="string">
+  ISO 8601 start of the date window (e.g. `2025-01-01`). Must be provided together with `toDate`.
+</ParamField>
+
+<ParamField query="toDate" type="string">
+  ISO 8601 end of the date window. Must be provided together with `fromDate`.
+</ParamField>
+
+**Responses**
+
+<ResponseField name="(array)" type="Reservation[]">
+  A merged, sorted array of reservations from all resource types.
+
+  <Expandable title="Reservation object fields">
+    <ResponseField name="id" type="number">Reservation primary key.</ResponseField>
+    <ResponseField name="type" type="string">`"ROOM"` | `"HALL"` | `"LAWN"` | `"PHOTOSHOOT"`</ResponseField>
+    <ResponseField name="resourceId" type="number">FK to the reserved resource.</ResponseField>
+    <ResponseField name="resourceName" type="string">Human-readable name (room number, hall name, etc.).</ResponseField>
+    <ResponseField name="startTime" type="string">ISO 8601 reservation start.</ResponseField>
+    <ResponseField name="endTime" type="string">ISO 8601 reservation end.</ResponseField>
+    <ResponseField name="timeSlot" type="string">Applicable for halls, lawns, photoshoots.</ResponseField>
+    <ResponseField name="remarks" type="string | null">Optional admin remarks.</ResponseField>
+    <ResponseField name="createdAt" type="string">ISO 8601 record creation timestamp.</ResponseField>
+    <ResponseField name="roomTypeId" type="number">Present only for `ROOM` entries.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+```bash cURL
+curl -s \
+  "https://admin.peshawarservicesclub.com/api/auth/reservations?adminId=2&fromDate=2025-01-01&toDate=2025-06-30" \
+  -H "Client-Type: web" \
+  -b cookies.txt
+```
+
+---
+
+## Permission Matrix Reference
+
+The `PermissionMatrix` is a versioned JSON object stored in the `admin.permissions` column (`Json?` in Prisma). The server validates it with `isValidPermissionPayload()` before persisting.
+
+```json Full permission matrix example
+{
+  "version": 2,
+  "modules": {
+    "Dashboard":           { "read": true,  "create": false, "update": false, "delete": false },
+    "Members":             { "read": true,  "create": true,  "update": true,  "delete": false },
+    "Bookings":            { "read": true,  "create": false, "update": false, "delete": false },
+    "Rooms":               { "read": true,  "create": true,  "update": true,  "delete": true  },
+    "Room Bookings":       { "read": true,  "create": true,  "update": true,  "delete": true  },
+    "Halls":               { "read": true,  "create": false, "update": false, "delete": false },
+    "Hall Bookings":       { "read": true,  "create": true,  "update": true,  "delete": false },
+    "Lawns":               { "read": true,  "create": false, "update": false, "delete": false },
+    "Lawn Bookings":       { "read": true,  "create": true,  "update": true,  "delete": false },
+    "Photoshoot":          { "read": true,  "create": false, "update": false, "delete": false },
+    "Photoshoot Bookings": { "read": true,  "create": true,  "update": true,  "delete": false },
+    "Admins":              { "read": true,  "create": false, "update": false, "delete": false },
+    "Admin Reservations":  { "read": true,  "update": false }
+  }
+}
+```
+
+<Tip>
+  Not every module supports all four CRUD actions. For example, `Dashboard`, `Bookings`, `Calendar`, `Feedback`, `Search`, and the Report modules only support `read`. Attempting to set `create: true` on a read-only module will fail `isValidPermissionPayload()` validation and return `400 Bad Request`.
+</Tip>
+
+<Accordion title="All available module keys and their supported actions">
+  | Module key | Supported actions |
+  |---|---|
+  | `Dashboard` | `read` |
+  | `Bookings` | `read` |
+  | `Calendar` | `read` |
+  | `Notifications` | `read`, `create`, `delete` |
+  | `Members` | `read`, `create`, `update`, `delete` |
+  | `Rooms` | `read`, `create`, `update`, `delete` |
+  | `Room Types` | `read`, `create`, `update`, `delete` |
+  | `Room Bookings` | `read`, `create`, `update`, `delete` |
+  | `Halls` | `read`, `create`, `update`, `delete` |
+  | `Hall Bookings` | `read`, `create`, `update`, `delete` |
+  | `Lawns` | `read`, `create`, `update`, `delete` |
+  | `Lawn Categories` | `read`, `create`, `update`, `delete` |
+  | `Lawn Bookings` | `read`, `create`, `update`, `delete` |
+  | `Photoshoot` | `read`, `create`, `update`, `delete` |
+  | `Photoshoot Bookings` | `read`, `create`, `update`, `delete` |
+  | `Sports` | `read`, `create`, `update`, `delete` |
+  | `Accounts` | `read`, `create`, `update`, `delete` |
+  | `Affiliated Clubs` | `read`, `create`, `update`, `delete` |
+  | `Contents` | `read`, `create`, `update`, `delete` |
+  | `Admin Reservations` | `read`, `update` |
+  | `Messing` | `read`, `create`, `update`, `delete` |
+  | `Admins` | `read`, `create`, `update`, `delete` |
+  | `Feedback` | `read` |
+  | `Search` | `read` |
+  | `Room Reports` | `read` |
+  | `Hall Reports` | `read` |
+  | `Photoshoot Reports` | `read` |
+</Accordion>
+
+---
+
+## Error Reference
+
+| Status | Scenario |
+|---|---|
+| `400 Bad Request` | Email already exists, invalid permissions payload |
+| `401 Unauthorized` | Invalid email or password, invalid JWT |
+| `403 Forbidden` | Super admin already exists; non-SUPER_ADMIN trying to manage SUPER_ADMIN; insufficient module permission |
+| `404 Not Found` | Admin record not found for given `adminID` |
+| `429 Too Many Requests` | Rate limit exceeded (5 req / 60 s on login) |

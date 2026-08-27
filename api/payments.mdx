@@ -1,0 +1,501 @@
+---
+title: "Payment & Voucher API — Invoices and KuickPay"
+sidebarTitle: "Payments"
+description: "Generate payment invoices for all facility types, manage member vouchers, confirm payments, and handle KuickPay bill-inquiry and bill-payment webhooks."
+---
+
+The payment module handles two distinct flows: member-initiated invoice generation (which creates a `PENDING` KuickPay voucher) and admin-side voucher management (confirming, cancelling, and querying vouchers). A separate section documents the KuickPay webhook integration, which is called by the KuickPay gateway and uses HTTP header credentials rather than cookie auth.
+
+<Info>
+  Base URL: `https://admin.peshawarservicesclub.com/api` (production) or `http://localhost:3000/api` (local). Member-facing endpoints require a valid `access_token` cookie and `Client-Type: web` header.
+</Info>
+
+---
+
+## Core Enumerations
+
+Understanding the `VoucherStatus` and `Channel` enums is essential when querying or displaying voucher data.
+
+<CodeGroup>
+
+```typescript VoucherStatus
+enum VoucherStatus {
+  PENDING    // Voucher issued, payment not yet received
+  CONFIRMED  // Payment received and verified
+  CANCELLED  // Manually cancelled before payment
+  EXPIRED    // Voucher time limit elapsed (KuickPay vouchers expire in 1 hour)
+}
+```
+
+```typescript Channel
+enum Channel {
+  ADMIN_PORTAL  // Payment recorded manually by admin
+  KUICKPAY      // Payment confirmed via KuickPay webhook
+}
+```
+
+```typescript VoucherType
+enum VoucherType {
+  FULL_PAYMENT    // Covers full booking amount
+  HALF_PAYMENT    // Partial payment
+  ADVANCE_PAYMENT // Advance deposit
+  REFUND          // Refund issued on closure/cancellation
+  ADJUSTMENT      // Manual balance adjustment
+  TO_BILL         // Amount added to member's running balance
+}
+```
+
+</CodeGroup>
+
+---
+
+## Invoice Generation
+
+These endpoints are for **member use only** (mobile/web app). Each call generates a `PENDING` payment voucher with a 1-hour expiry and returns the invoice data required by the KuickPay SDK. All invoice endpoints are rate-limited — see individual limits below.
+
+<Note>
+  Invoice generation endpoints use `StatusGuard` in addition to `JwtAccGuard`, so the member's account status must be active (`Status: 'active'`) to proceed.
+</Note>
+
+### Room Invoice
+
+Rate limit: **3 requests per 60 seconds** per member.
+
+```http
+POST /api/payment/generate/invoice/room?roomType=<roomTypeId>
+```
+
+<ParamField query="roomType" type="string" required>
+  Numeric ID of the room type (e.g. `1` for Standard, `2` for Suite). The room type determines the per-night rate used to compute the invoice total.
+</ParamField>
+
+The request body carries the booking details used to generate the voucher amount.
+
+```json Example body
+{
+  "checkIn": "2025-08-01",
+  "checkOut": "2025-08-04",
+  "selectedRoomIds": ["3"],
+  "numberOfAdults": 2,
+  "numberOfChildren": 0,
+  "pricingType": "member"
+}
+```
+
+### Hall Invoice
+
+Rate limit: **3 requests per 60 seconds**.
+
+```http
+POST /api/payment/generate/invoice/hall?hallId=<hallId>
+```
+
+<ParamField query="hallId" type="string" required>
+  Numeric ID of the hall.
+</ParamField>
+
+### Lawn Invoice
+
+Rate limit: **3 requests per 60 seconds**.
+
+```http
+POST /api/payment/generate/invoice/lawn?lawnId=<lawnId>
+```
+
+<ParamField query="lawnId" type="string" required>
+  Numeric ID of the lawn.
+</ParamField>
+
+### Photoshoot Invoice
+
+Rate limit: **3 requests per 60 seconds**.
+
+```http
+POST /api/payment/generate/invoice/photoshoot?photoshootId=<photoshootId>
+```
+
+<ParamField query="photoshootId" type="string" required>
+  Numeric ID of the photoshoot venue.
+</ParamField>
+
+### Balance Invoice
+
+Generates a KuickPay invoice for paying a member's outstanding club balance. Rate limit: **5 requests per 60 seconds**.
+
+```http
+POST /api/payment/generate/invoice/balance
+```
+
+No query parameters are needed. The member's `Membership_No` is extracted from the JWT cookie.
+
+<CodeGroup>
+
+```bash cURL
+curl -X POST https://admin.peshawarservicesclub.com/api/payment/generate/invoice/balance \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+```typescript TypeScript
+const res = await fetch('/api/payment/generate/invoice/balance', {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Client-Type': 'web' },
+});
+const invoice = await res.json();
+// invoice.consumer_number is passed to the KuickPay SDK
+```
+
+</CodeGroup>
+
+---
+
+## Voucher Operations
+
+### Get Member Vouchers (Member)
+
+Returns all vouchers for the authenticated member, ordered by issue date descending.
+
+```http
+GET /api/payment/member/vouchers
+```
+
+### Get Member Vouchers (Admin)
+
+Requires `ACCOUNTS` module access. Returns the same data for any member by membership number.
+
+```http
+GET /api/payment/admin/member-vouchers?membershipNo=PSC-1001
+```
+
+<ParamField query="membershipNo" type="string" required>
+  The member's unique membership number.
+</ParamField>
+
+### Get Bill Payment History (Member)
+
+Returns the member's bill payment history from `BillPaymentHistory`.
+
+```http
+GET /api/payment/bill-payment-history/:membershipNo
+```
+
+<Note>
+  The `:membershipNo` URL segment is present but the actual lookup uses the membership number extracted from the JWT token, not the URL param. This is consistent with the member-facing access pattern.
+</Note>
+
+### Get Bill Payment History (Admin)
+
+```http
+GET /api/payment/admin/bill-payment-history/:membershipNo
+```
+
+<ParamField path="membershipNo" type="string" required>
+  The member's membership number.
+</ParamField>
+
+### Cancel Balance Voucher (Member)
+
+Cancels a pending balance payment voucher initiated by the member. The member can only cancel their own vouchers.
+
+```http
+POST /api/payment/balance/cancel/:id
+```
+
+<ParamField path="id" type="integer" required>
+  Voucher ID (integer).
+</ParamField>
+
+### Cancel Balance Voucher (Admin)
+
+Requires `ACCOUNTS` module with `update` permission.
+
+```http
+POST /api/payment/admin/balance/cancel/:id
+```
+
+### Get Vouchers by Booking (Admin)
+
+Returns all `PaymentVoucher` records linked to a specific booking. Requires `ACCOUNTS` module access.
+
+```http
+GET /api/payment/voucher/booking?bookingType=ROOM&bookingId=42
+```
+
+<ParamField query="bookingType" type="string" required>
+  `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`, or `AFF_ROOM`.
+</ParamField>
+
+<ParamField query="bookingId" type="integer" required>
+  Integer booking ID.
+</ParamField>
+
+<ResponseField name="id" type="integer">
+  Voucher record ID.
+</ResponseField>
+
+<ResponseField name="consumer_number" type="string">
+  Unique consumer number prefixed with `KUICKPAY_PREFIX` (default `25430`).
+</ResponseField>
+
+<ResponseField name="voucher_no" type="string">
+  Human-readable voucher number.
+</ResponseField>
+
+<ResponseField name="booking_type" type="string">
+  One of `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`, `AFF_ROOM`.
+</ResponseField>
+
+<ResponseField name="booking_id" type="integer">
+  ID of the linked booking.
+</ResponseField>
+
+<ResponseField name="membership_no" type="string">
+  Member's membership number.
+</ResponseField>
+
+<ResponseField name="amount" type="decimal">
+  Voucher amount in PKR.
+</ResponseField>
+
+<ResponseField name="payment_mode" type="string">
+  `CASH`, `ONLINE`, `CARD`, `CHECK`, or `KUICKPAY`.
+</ResponseField>
+
+<ResponseField name="channel" type="string">
+  `ADMIN_PORTAL` or `KUICKPAY`.
+</ResponseField>
+
+<ResponseField name="voucher_type" type="string">
+  `FULL_PAYMENT`, `HALF_PAYMENT`, `ADVANCE_PAYMENT`, `REFUND`, `ADJUSTMENT`, or `TO_BILL`.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  `PENDING`, `CONFIRMED`, `CANCELLED`, or `EXPIRED`.
+</ResponseField>
+
+<ResponseField name="issued_at" type="datetime">
+  When the voucher was created.
+</ResponseField>
+
+<ResponseField name="issued_by" type="string">
+  Admin name or `system`.
+</ResponseField>
+
+<ResponseField name="paid_at" type="datetime">
+  When payment was confirmed. `null` for `PENDING` vouchers.
+</ResponseField>
+
+<ResponseField name="expiresAt" type="datetime">
+  Expiry timestamp. Set for KuickPay vouchers (1 hour TTL); `null` for cash/card/check.
+</ResponseField>
+
+<ResponseField name="remarks" type="string">
+  Human-readable voucher description including booking details.
+</ResponseField>
+
+---
+
+## Confirm Booking Payment (Admin)
+
+Manually confirms a booking's payment, transitioning the linked voucher to `CONFIRMED`. Requires `ACCOUNTS` module with `update` permission.
+
+```http
+POST /api/payment/confirm/:type/:id
+```
+
+<ParamField path="type" type="string" required>
+  Booking type string: `room`, `hall`, `lawn`, `photoshoot`, or `aff_room`.
+</ParamField>
+
+<ParamField path="id" type="integer" required>
+  Booking ID.
+</ParamField>
+
+```bash cURL
+curl -X POST https://admin.peshawarservicesclub.com/api/payment/confirm/room/42 \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## KuickPay Integration
+
+KuickPay is the external payment gateway used for online bill payments. It communicates with PSC ERP via two webhook callbacks: a **bill inquiry** (called before payment to get the amount due) and a **bill payment** (called after successful payment). Both endpoints authenticate via HTTP headers, not cookies.
+
+<Warning>
+  These endpoints are called by the KuickPay server, not the admin portal. Do not expose them directly to users. Credentials are checked against `KUICKPAY_USERNAME` and `KUICKPAY_PASSWORD` environment variables.
+</Warning>
+
+### Bill Inquiry
+
+KuickPay calls this before processing payment to confirm the voucher exists and retrieve the amount due.
+
+```http
+POST /api/payment/kuickpay/bill-inquiry
+```
+
+**Authentication:** Pass `username` and `password` as HTTP headers.
+
+```json Request
+{
+  "consumer_number": "25430000000101",
+  "bank_mnemonic": "UBL",
+  "reserved": ""
+}
+```
+
+<ParamField body="consumer_number" type="string" required>
+  Must begin with the configured prefix (default: `25430`). The rest identifies the specific voucher.
+</ParamField>
+
+<ParamField body="bank_mnemonic" type="string">
+  Originating bank mnemonic, passed through from KuickPay.
+</ParamField>
+
+<ParamField body="reserved" type="string">
+  Reserved field (max 200 chars), passed through as-is.
+</ParamField>
+
+**Response shape** (`BillInquiryResponse`):
+
+<ResponseField name="response_Code" type="string">
+  `00` = success. `01` = voucher not found. `04` = invalid credentials. `05` = service error.
+</ResponseField>
+
+<ResponseField name="consumer_Detail" type="string">
+  Member name or error message. Padded to 30 characters.
+</ResponseField>
+
+<ResponseField name="bill_status" type="string">
+  `U` = unpaid, `P` = paid, `B` = blocked, `T` = timed out.
+</ResponseField>
+
+<ResponseField name="due_date" type="string">
+  Due date in `YYYYMMDD` format.
+</ResponseField>
+
+<ResponseField name="amount_within_dueDate" type="string">
+  Amount payable before due date.
+</ResponseField>
+
+<ResponseField name="amount_after_dueDate" type="string">
+  Amount payable after due date (same for PSC).
+</ResponseField>
+
+<ResponseField name="email_address" type="string">
+  Member email on record.
+</ResponseField>
+
+<ResponseField name="contact_number" type="string">
+  Member contact on record.
+</ResponseField>
+
+<ResponseField name="billing_month" type="string">
+  Billing month in `MMYYYY` format.
+</ResponseField>
+
+<ResponseField name="date_paid" type="string">
+  Previously paid date, or empty if unpaid.
+</ResponseField>
+
+<ResponseField name="amount_paid" type="string">
+  Previously paid amount.
+</ResponseField>
+
+<ResponseField name="tran_auth_Id" type="string">
+  Previous transaction auth ID, or empty.
+</ResponseField>
+
+<ResponseField name="reserved" type="string">
+  Reserved field.
+</ResponseField>
+
+### Bill Payment
+
+Called by KuickPay after a successful payment transaction. This endpoint updates the voucher status to `CONFIRMED`, records the gateway metadata, and updates the member's ledger.
+
+```http
+POST /api/payment/kuickpay/bill-payment
+```
+
+**Authentication:** Same `username` / `password` HTTP headers as bill inquiry.
+
+```json Request
+{
+  "consumer_number": "25430000000101",
+  "tran_auth_id": "KP-20250801-00123",
+  "transaction_amount": "15000.00",
+  "tran_date": "20250801",
+  "tran_time": "143022",
+  "bank_mnemonic": "UBL",
+  "reserved": ""
+}
+```
+
+<ParamField body="consumer_number" type="string" required>
+  Voucher consumer number (must start with the configured prefix).
+</ParamField>
+
+<ParamField body="tran_auth_id" type="string" required>
+  Transaction authorisation ID issued by KuickPay.
+</ParamField>
+
+<ParamField body="transaction_amount" type="string" required>
+  Amount processed by the gateway.
+</ParamField>
+
+<ParamField body="tran_date" type="string" required>
+  Transaction date in `YYYYMMDD` format (max 8 chars).
+</ParamField>
+
+<ParamField body="tran_time" type="string" required>
+  Transaction time in `HHMMSS` format (max 6 chars).
+</ParamField>
+
+<ParamField body="bank_mnemonic" type="string">
+  Originating bank mnemonic.
+</ParamField>
+
+<ParamField body="reserved" type="string">
+  Reserved field (max 200 chars).
+</ParamField>
+
+**Response shape** (`BillPaymentResponse`):
+
+<ResponseField name="response_Code" type="string">
+  `00` = payment accepted. `04` = invalid credentials. `01` = voucher not found. `05` = internal error.
+</ResponseField>
+
+<ResponseField name="Identification_parameter" type="string">
+  Internal reference string returned to KuickPay.
+</ResponseField>
+
+<ResponseField name="reserved" type="string">
+  Reserved field.
+</ResponseField>
+
+<CodeGroup>
+
+```json Successful Bill Payment Response
+{
+  "response_Code": "00",
+  "Identification_parameter": "PSC-KP-20250801-101",
+  "reserved": ""
+}
+```
+
+```json Auth Failure Response
+{
+  "response_Code": "04",
+  "Identification_parameter": "",
+  "reserved": "Auth failed"
+}
+```
+
+</CodeGroup>
+
+<Tip>
+  During local development, the KuickPay prefix defaults to `25430`. Override it with the `KUICKPAY_PREFIX` environment variable to match your test account.
+</Tip>

@@ -1,0 +1,98 @@
+---
+title: "PSC ERP: Club Management System Overview"
+sidebarTitle: "Introduction"
+description: "An end-to-end guide to PSC ERP — the dual-app platform powering member management, bookings, accounts, and real-time operations at Peshawar Services Club."
+---
+
+PSC ERP is the full-stack enterprise resource planning system built exclusively for **Peshawar Services Club**. It replaces fragmented, manual club operations with a unified digital platform covering everything from member registration and facility bookings to billing, payments, and real-time administrative notifications. The system is split into two independently deployable applications that share a single MySQL database via a NestJS REST API.
+
+## Two-App Architecture
+
+The platform ships as two distinct apps that live side-by-side in one repository. Neither app has a root-level package manager workspace — each is managed independently.
+
+<CardGroup cols={2}>
+  <Card title="psc-backend" icon="server">
+    NestJS 11 REST API running on **port 3000**. Handles all business logic, database access via Prisma ORM, JWT cookie authentication, real-time events over Socket.IO, and file serving. All routes are prefixed with `/api`.
+  </Card>
+  <Card title="admin-portal" icon="browser">
+    Vite + React 18 dashboard running on **port 5173**. Built with shadcn/ui components, it is the primary interface for `SUPER_ADMIN` and `ADMIN` users to manage every aspect of club operations.
+  </Card>
+</CardGroup>
+
+## Key Modules
+
+The backend exposes a dedicated NestJS module for every business domain registered in `app.module.ts`. Each module owns its own controllers, services, and Prisma queries.
+
+<CardGroup cols={3}>
+  <Card title="Auth" icon="lock">
+    Cookie-based JWT login for admins, biometric key support, and role/permission management. Issues `access_token` + `refresh_token` as httpOnly cookies.
+  </Card>
+  <Card title="Members" icon="users">
+    Full member lifecycle — registration, profile management, family affiliations, and member search.
+  </Card>
+  <Card title="Bookings" icon="calendar">
+    Unified reservation engine covering Rooms, Halls, Lawns, Photoshoots, and Sports facilities, each with its own sub-module.
+  </Card>
+  <Card title="Payments" icon="credit-card">
+    KuickPay integration for bill generation and payment verification, plus manual receipt management.
+  </Card>
+  <Card title="Accounts" icon="receipt">
+    Financial accounts module that generates PDF bills, served as static files from the `/bills/` prefix.
+  </Card>
+  <Card title="Notifications" icon="bell">
+    Push notifications via Firebase Cloud Messaging, in-app activity notifications, and a mailer module for transactional emails.
+  </Card>
+  <Card title="Dashboard" icon="chart-bar">
+    Aggregated KPI endpoints that power the portal's home screen — booking counts, revenue summaries, and occupancy rates.
+  </Card>
+  <Card title="Reports" icon="file-chart">
+    Exportable report generation across bookings, payments, and member activity.
+  </Card>
+  <Card title="Realtime" icon="bolt">
+    Socket.IO gateway (`RealtimeModule`) for live admin-to-admin event streaming, backed by persistent `notification_data` storage.
+  </Card>
+  <Card title="Content" icon="image">
+    CMS-style module for club announcements, gallery images, and other publishable content, with Cloudinary-backed media uploads.
+  </Card>
+  <Card title="Messing" icon="utensils">
+    Mess/dining management — menu configuration, orders, and meal tracking for club residents.
+  </Card>
+  <Card title="Feedback" icon="message-circle">
+    Member feedback collection, admin review workflow, and sentiment tracking.
+  </Card>
+</CardGroup>
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Runtime | Node.js 20 |
+| Backend framework | NestJS 11 |
+| Database ORM | Prisma (MySQL) |
+| Authentication | JWT — httpOnly cookies (`access_token`, `refresh_token`) |
+| Real-time | Socket.IO via `RealtimeModule` |
+| File storage | Cloudinary (images), local filesystem (bills) |
+| Push notifications | Firebase Admin SDK |
+| Email | Nodemailer |
+| Scheduling | `@nestjs/schedule` (cron jobs in `SchedularModule`) |
+| Frontend framework | Vite + React 18 |
+| UI components | shadcn/ui (Tailwind CSS) |
+| Containerisation | Docker + Docker Compose |
+
+## Authentication Model
+
+All admin users have one of two roles:
+
+- **`SUPER_ADMIN`** — Bypasses every permission check. Full unrestricted access to every API endpoint and portal screen.
+- **`ADMIN`** — Subject to granular, JSON-encoded permissions stored per-admin in the database. The portal's route guards read these permissions from the `/auth/user-who` endpoint on every page load.
+
+Every request from the admin portal carries two pieces of identity material: the httpOnly cookie (set automatically by the browser) and the `Client-Type: web` header, which tells the backend to use cookie-based auth rather than the bearer-token flow used by the mobile app.
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get the full stack running locally in under ten minutes.
+  </Card>
+  <Card title="Deployment" icon="cloud" href="/deployment">
+    Ship to production with Docker Compose.
+  </Card>
+</CardGroup>

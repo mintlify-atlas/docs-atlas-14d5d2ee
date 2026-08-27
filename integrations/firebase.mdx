@@ -1,0 +1,208 @@
+---
+title: "Firebase Cloud Messaging Push Notification Setup"
+sidebarTitle: "Firebase"
+description: "How PSC ERP initializes the Firebase Admin SDK, stores FCM tokens per member, enforces single-device sessions, and delivers push notifications via a file-based queue."
+---
+
+PSC ERP uses the **Firebase Admin SDK** to send push notifications to members' Android devices. Notifications are triggered by admin broadcasts and by payment confirmation events. Rather than calling Firebase synchronously in request handlers, the backend writes messages to a lightweight file-based queue and drains it on a 10-second cron cycle, ensuring that FCM delivery failures never block the main request path.
+
+## Firebase Admin SDK Initialization
+
+The Firebase Admin SDK is registered as a NestJS custom provider using a service account key bundled with the application.
+
+```typescript src/notification/firebase.provider.ts
+import * as admin from 'firebase-admin';
+import { ServiceAccount } from 'firebase-admin';
+import serviceKey from '../config/notifications-psc-firebase-adminsdk-fbsvc-07ba64e18c.json';
+
+export const FirebaseProvider = {
+  provide: 'FIREBASE_ADMIN',
+  useFactory: () => {
+    if (!admin.apps.length) {
+      admin.initializeApp({
+        credential: admin.credential.cert(serviceKey as ServiceAccount),
+      });
+    }
+    return admin;
+  },
+};
+```
+
+The `if (!admin.apps.length)` guard prevents double-initialization during hot reloads in development. The initialized `admin` instance is exported under the injection token `'FIREBASE_ADMIN'` and injected into `NotificationService`.
+
+<Warning>
+  The service account JSON file (`notifications-psc-firebase-adminsdk-fbsvc-07ba64e18c.json`) contains private credentials. It must **never** be committed to a public repository. Store it in a secret manager or provision it via a volume mount in production.
+</Warning>
+
+## Environment Variables
+
+The Firebase Admin SDK reads its configuration directly from the service account JSON file. No additional `FIREBASE_*` environment variables are required at runtime. However, the following variables must be set for the rest of the notification pipeline:
+
+| Variable | Required By | Purpose |
+|----------|-------------|---------|
+| `JWT_ACCESS_SECRET` | Auth guards, Realtime gateway | Verifies JWT tokens on the Socket.IO connection and `userWho` endpoint |
+| `SMTP_*` (mailer config) | `MailerService` | Delivers the email counterpart of every push notification |
+
+<Info>
+  If you rotate or revoke the service account key in the Firebase Console, replace the JSON file and redeploy. The SDK does **not** read the key at runtime from an environment variable — it is loaded at module initialization.
+</Info>
+
+## FCM Token Storage
+
+Each `Member` row in the database has two nullable fields that power mobile delivery and session management.
+
+```prisma prisma/schema.prisma (Member model excerpt)
+FCMToken     String?  // Device registration token for FCM push delivery
+sessionToken String?  // UUID generated at login; used for single-device session enforcement
+```
+
+The FCM token is written to the database in two places:
+
+1. **OTP login** — When a member completes OTP verification, `loginMember` in `AuthService` persists the `fcmToken` supplied by the mobile app alongside a freshly generated `sessionToken`:
+
+```typescript src/auth/auth.service.ts (loginMember excerpt)
+const sessionToken = randomUUID();
+
+await this.prisma.member.update({
+  where: { Membership_No: String(memberID) },
+  data: { otp: null, otpExpiry: null, FCMToken, sessionToken },
+});
+```
+
+2. **Silent rotation via `userWho`** — On every app launch the mobile client calls `GET /api/auth/user-who` with an optional `?fcmToken=` query parameter. If Firebase has rotated the device token since last login, the backend silently updates it without requiring the member to log in again.
+
+## Single-Device Session Enforcement
+
+PSC ERP allows only one active session per member at a time. The mechanism relies on `sessionToken`, not the FCM token.
+
+```
+Login on Device A ──► DB.sessionToken = UUID-A  ──► JWT carries sessionToken: UUID-A
+Login on Device B ──► DB.sessionToken = UUID-B  ──► JWT-A now stale (UUID-A ≠ UUID-B)
+Next userWho from Device A ──► 401 / force-logout
+```
+
+The `userWho` handler compares the `sessionToken` embedded in the JWT against the value currently stored in the database:
+
+```typescript src/auth/auth.controller.ts (userWho excerpt)
+// Single-device session enforcement via sessionToken.
+// sessionToken is generated at login and stored in both the JWT and the DB.
+// When a new device logs in, a new sessionToken overwrites the DB value,
+// so the old device's JWT will fail this check on its next userWho call.
+// FCM token rotation (same device, Firebase refresh) does NOT affect this.
+const jwtSessionToken = req.user?.sessionToken;
+if (jwtSessionToken && activeUser.sessionToken && jwtSessionToken !== activeUser.sessionToken) {
+  // session invalidated — return 401
+}
+
+// Silently update FCM token if Firebase rotated it on the same device
+if (fcmToken && activeUser.FCMToken !== fcmToken) {
+  await this.authService.updateFCMToken(String(req.user?.id!), fcmToken);
+}
+```
+
+<Tip>
+  FCM token rotation (Firebase silently refreshes tokens on the same device) does **not** log the member out — only a login from a different device does. This keeps the user experience seamless while still guaranteeing that stolen credentials cannot be used on multiple devices simultaneously.
+</Tip>
+
+## Notification Delivery Flow
+
+When an admin sends a notification from the admin portal, or when a payment is confirmed, the following sequence runs:
+
+<Steps>
+  <Step title="Notification Record Created">
+    `NotificationService.createNoti()` writes a row to the `Notification` table with `title`, `description`, `delivered: false`, and a `createdBy` label (`'system'` for automated events, the admin's identifier for manual broadcasts).
+  </Step>
+  <Step title="Message Enqueued">
+    `NotificationService.enqueue()` appends a `QueueMessage` JSON line to `data/notification/queue.jsonl`. The message carries a UUID `id`, the recipient's `email`, a status of `'PENDING'`, and the `noti_created` ID linking back to the `Notification` record.
+  </Step>
+  <Step title="Cron Drains the Queue">
+    A `@Cron(CronExpression.EVERY_10_SECONDS)` job calls `sendNoti()`. It dequeues one message, looks up the member's current `FCMToken` by email, and sends a multicast FCM message via `firebase.messaging().sendEachForMulticast()`.
+  </Step>
+  <Step title="FCM Delivered to Device">
+    The Firebase Admin SDK delivers the notification to the Android device. The backend sets `android.priority: 'high'` and `channelId: 'psc_default_channel'` to ensure the notification is surfaced immediately, even when the app is in the background.
+  </Step>
+  <Step title="Delivery Record Written">
+    A `DeliveredNotis` row is created linking the notification to the member. The parent `Notification` row is updated to `delivered: true`. The queue entry is marked `DONE` and removed from the file.
+  </Step>
+</Steps>
+
+## FCM Message Structure
+
+The backend uses `sendEachForMulticast` with a single token per call:
+
+```typescript src/notification/notification.service.ts (FCM send excerpt)
+await this.firebase.messaging().sendEachForMulticast({
+  tokens: [member.FCMToken],
+  notification: {
+    title: notificationRecord.title,
+    body: notificationRecord.description ?? '',
+  },
+  android: {
+    priority: 'high',
+    notification: {
+      channelId: 'psc_default_channel',
+      priority: 'high',
+      defaultSound: true,
+      visibility: 'public',
+    },
+  },
+  data: {
+    notificationId: String(notificationRecord.id),
+    type: 'general',
+  },
+});
+```
+
+The `data.notificationId` allows the mobile app to navigate the member to the correct screen when the notification is tapped.
+
+## Queue File Format
+
+The notification queue is a newline-delimited JSON file (`queue.jsonl`) stored at `data/notification/queue.jsonl` relative to the working directory.
+
+```json Example queue entry
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "recipient": "member@example.com",
+  "status": "PENDING",
+  "noti_created": 42,
+  "tries": 0
+}
+```
+
+A companion metadata file (`queue.meta.json`) tracks offsets and per-status counts for efficient queue navigation without re-scanning the full file on every cron tick.
+
+<Accordion title="Queue Status Values">
+  | Status | Meaning |
+  |--------|---------|
+  | `PENDING` | Waiting to be processed |
+  | `PROCESSING` | Currently being sent (set at dequeue time) |
+  | `DONE` | Successfully delivered — entry is removed from the file |
+  | `FAILED` | Delivery failed; will be retried up to 10 times |
+</Accordion>
+
+## Payment-Triggered Notifications
+
+When KuickPay calls the `bill-payment` webhook and the payment is confirmed, `PaymentService.triggerNotifications()` fires three delivery channels in parallel:
+
+```typescript src/payment/payment.service.ts (triggerNotifications excerpt)
+// 1. Real-time update via Socket.IO
+this.realtimeGateway.emitPaymentUpdate(voucher?.id, 'PAID', {
+  amount,
+  transactionId: paymentData.tran_auth_id,
+});
+
+// 2. FCM push notification (enqueued for async delivery)
+const noti = await this.notificationService.createNoti(
+  {
+    title: 'Payment Successful',
+    description: `Your payment of Rs. ${amount} for ${voucher.booking_type} booking has been received.`,
+  },
+  'SYSTEM',
+);
+this.notificationService.enqueue({ id: uuidv4(), status: 'PENDING', noti_created: noti.id, recipient: email });
+
+// 3. Email via SMTP
+await this.mailerService.sendMail(email, [], subject, body);
+```
+
+All three channels are triggered from a single `triggerNotifications` call that runs outside the database transaction so that a notification failure can never roll back a confirmed payment.

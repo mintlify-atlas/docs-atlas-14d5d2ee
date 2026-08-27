@@ -1,0 +1,764 @@
+---
+title: "Content & Messing Management API — PSC ERP CMS"
+sidebarTitle: "Content"
+description: "Manage club events, announcements, rules, About Us, club history, promotional ads, contact details, and the full messing menu hierarchy."
+---
+
+The Content API is the club's built-in CMS, covering every piece of content displayed to members in the mobile app and on the club's public-facing pages. It is divided into two subsystems: **Content** (events, announcements, club rules, About Us, club history, promotional ads, and contact details) and **Messing** (the three-level food menu: category → subcategory → item). Image uploads for events, ads, and history entries are handled via Cloudinary; the API accepts `multipart/form-data` for those endpoints.
+
+<Note>
+  All write endpoints under `/api/content` require the **Contents** module permission. Read endpoints (`GET`) are public and require no authentication. All endpoints under `/api/messing` require the **Messing** module permission and a valid JWT via `JwtAccGuard`.
+</Note>
+
+---
+
+<Tabs>
+  <Tab title="Content">
+
+    ## Events
+
+    Events appear in the member-facing app's events calendar. Each event supports up to **5 images** uploaded as `multipart/form-data`.
+
+    ### Create Event
+
+    ```http
+    POST /api/content/events
+    Content-Type: multipart/form-data
+    Client-Type: web
+    ```
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `title` | `string` | Event title |
+    | `startDate` | `string` | ISO 8601 start date |
+    | `endDate` | `string` | ISO 8601 end date |
+    | `time` | `string` | Display time string (e.g. `6:00 PM`) |
+    | `venue` | `string` | Venue name or address |
+    | `description` | `string` | Rich text description |
+    | `images` | `File[]` | Up to 5 image files uploaded to Cloudinary |
+
+    ---
+
+    ### List Events
+
+    Returns all events ordered by `startDate` descending. The `images` field is a parsed JSON array of Cloudinary URLs.
+
+    ```http
+    GET /api/content/events
+    ```
+
+    ```json
+    [
+      {
+        "id": 1,
+        "title": "Annual Sports Day",
+        "startDate": "2024-08-01T00:00:00.000Z",
+        "endDate": "2024-08-01T00:00:00.000Z",
+        "time": "8:00 AM",
+        "venue": "Main Ground",
+        "description": "Annual inter-member sports competition.",
+        "images": [
+          "https://res.cloudinary.com/psc/image/upload/v1/events/sports-day.jpg"
+        ]
+      }
+    ]
+    ```
+
+    ---
+
+    ### Update Event
+
+    Replaces an event. Include the URLs of images to keep in `existingImages` (JSON array string); new files may be added via `images` file fields. Combined total must not exceed 5 images.
+
+    ```http
+    PUT /api/content/events/:id
+    Content-Type: multipart/form-data
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Event ID.</ParamField>
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `title` | `string` | Updated title |
+    | `startDate` | `string` | Updated start date |
+    | `endDate` | `string` | Updated end date |
+    | `time` | `string` | Updated time string |
+    | `venue` | `string` | Updated venue |
+    | `description` | `string` | Updated description |
+    | `existingImages` | `string` | JSON-encoded array of existing Cloudinary URLs to retain |
+    | `images` | `File[]` | New image files to upload |
+
+    ---
+
+    ### Delete Event
+
+    ```http
+    DELETE /api/content/events/:id
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Event ID to delete.</ParamField>
+
+    ---
+
+    ## Announcements
+
+    Announcements are time-stamped notices displayed in the member app's feed. They can also be created automatically when a push notification is sent with `isAnnouncement: true` (see [Notifications](/api/notifications)).
+
+    ### Create Announcement
+
+    ```http
+    POST /api/content/announcements
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    ```json
+    {
+      "title": "Pool Closure Notice",
+      "description": "The swimming pool will be closed on 15 June for maintenance.",
+      "date": "2024-06-15",
+      "isActive": true
+    }
+    ```
+
+    <ParamField body="title" type="string" required>Announcement heading.</ParamField>
+    <ParamField body="description" type="string">Body text of the announcement.</ParamField>
+    <ParamField body="date" type="string" required>Publication date (ISO 8601).</ParamField>
+    <ParamField body="isActive" type="boolean">Whether the announcement is visible. Defaults to `true`.</ParamField>
+
+    ---
+
+    ### List Announcements
+
+    ```http
+    GET /api/content/announcements
+    ```
+
+    Returns all announcements ordered by `date` descending.
+
+    ---
+
+    ### Update Announcement
+
+    ```http
+    PUT /api/content/announcements/:id
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Announcement ID.</ParamField>
+
+    All body fields are optional; only supplied fields are updated.
+
+    ---
+
+    ### Delete Announcement
+
+    ```http
+    DELETE /api/content/announcements/:id
+    Client-Type: web
+    ```
+
+    ---
+
+    ## Club Rules
+
+    Club rules are rich-text (`LongText`) documents categorised by facility type. Each facility can have multiple rule records; the `type` field scopes them.
+
+    ### Create Rule
+
+    ```http
+    POST /api/content/rules
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    ```json
+    {
+      "content": "<h2>General Rules</h2><p>Dress code is mandatory...</p>",
+      "type": "CLUB",
+      "isActive": true
+    }
+    ```
+
+    <ParamField body="content" type="string" required>
+      HTML/rich-text rule content stored as `LongText`.
+    </ParamField>
+    <ParamField body="type" type="string">
+      Rule scope. One of: `CLUB`, `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`. Defaults to `CLUB`.
+    </ParamField>
+    <ParamField body="isActive" type="boolean">Visibility flag. Defaults to `true`.</ParamField>
+
+    ---
+
+    ### List Rules
+
+    ```http
+    GET /api/content/rules?type=ROOM
+    ```
+
+    <ParamField query="type" type="string">
+      Optional filter. One of: `CLUB`, `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`. Omit to return all rule types.
+    </ParamField>
+
+    ---
+
+    ### Update Rule
+
+    ```http
+    PUT /api/content/rules/:id
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Rule ID.</ParamField>
+
+    Accepts the same body fields as Create Rule.
+
+    ---
+
+    ### Delete Rule
+
+    ```http
+    DELETE /api/content/rules/:id
+    Client-Type: web
+    ```
+
+    ---
+
+    ## About Us
+
+    A singleton record describing the club. The endpoint uses upsert logic: if `id` is provided in the body, the existing record is updated; otherwise a new record is created.
+
+    ### Get About Us
+
+    ```http
+    GET /api/content/about-us
+    ```
+
+    Returns the most recently created `AboutUs` record.
+
+    ```json
+    {
+      "id": 1,
+      "clubInfo": "<p>Peshawar Services Club was established in...</p>",
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-05-20T10:00:00.000Z"
+    }
+    ```
+
+    ---
+
+    ### Upsert About Us
+
+    ```http
+    POST /api/content/about-us
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    <ParamField body="id" type="number">
+      If provided, updates the existing record with this ID. If omitted, creates a new record.
+    </ParamField>
+    <ParamField body="clubInfo" type="string" required>
+      Full rich-text HTML content for the About Us page.
+    </ParamField>
+
+    ---
+
+    ## Club History
+
+    Timeline entries for the club's historical milestones. Each entry supports a single optional image upload.
+
+    ### Create History Entry
+
+    ```http
+    POST /api/content/history
+    Content-Type: multipart/form-data
+    Client-Type: web
+    ```
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `description` | `string` | Historical milestone text |
+    | `image` | `File` | Optional image file uploaded to Cloudinary |
+
+    ---
+
+    ### List History
+
+    ```http
+    GET /api/content/history
+    ```
+
+    Returns all history entries ordered by `createdAt` descending.
+
+    ---
+
+    ### Update History Entry
+
+    ```http
+    PUT /api/content/history/:id
+    Content-Type: multipart/form-data
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>History entry ID.</ParamField>
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `description` | `string` | Updated text |
+    | `image` | `string` | Existing Cloudinary URL to keep (pass if not replacing) |
+    | `removeImage` | `boolean` | Set `true` to clear the image |
+    | `image` *(file)* | `File` | New image file (replaces existing) |
+
+    ---
+
+    ### Delete History Entry
+
+    ```http
+    DELETE /api/content/history/:id
+    Client-Type: web
+    ```
+
+    ---
+
+    ## Promotional Ads
+
+    Banner advertisements shown in the mobile app. An image file is **required** when creating an ad.
+
+    ### Create Ad
+
+    ```http
+    POST /api/content/ads
+    Content-Type: multipart/form-data
+    Client-Type: web
+    ```
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `title` | `string` | Optional ad headline |
+    | `description` | `string` | Optional ad body text |
+    | `image` | `File` | **Required** — banner image uploaded to Cloudinary |
+    | `isActive` | `boolean` | Whether the ad is live. Defaults to `false` |
+
+    <Warning>
+      Creating an ad without an image file returns `400 Bad Request` with the message `"Image is required for Ads"`.
+    </Warning>
+
+    ---
+
+    ### List Ads
+
+    ```http
+    GET /api/content/ads
+    ```
+
+    Returns all ads ordered by `createdAt` descending, including inactive ones.
+
+    ---
+
+    ### Update Ad
+
+    ```http
+    PUT /api/content/ads/:id
+    Content-Type: multipart/form-data
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Ad ID.</ParamField>
+
+    Provide a new `image` file to replace the existing banner, or pass the existing Cloudinary URL in `image` (string field) to retain it.
+
+    ---
+
+    ### Delete Ad
+
+    ```http
+    DELETE /api/content/ads/:id
+    Client-Type: web
+    ```
+
+    ---
+
+    ## Contact Us
+
+    Departmental contact entries (e.g. "Info Desk", "Event Booking"). Each entry has a unique `category` and supports multiple phone numbers stored as a JSON array.
+
+    ### Get Contact Us Entries
+
+    ```http
+    GET /api/content/contact-us
+    Client-Type: web
+    ```
+
+    Returns all contact entries ordered by `category` alphabetically.
+
+    ```json
+    [
+      {
+        "id": 1,
+        "category": "Event Booking",
+        "phoneNumbers": ["+92-91-111-0001", "+92-91-111-0002"],
+        "time": "09:00 AM - 05:00 PM",
+        "email": "events@psc.com.pk"
+      }
+    ]
+    ```
+
+    ---
+
+    ### Upsert Contact Us Entry
+
+    Uses upsert logic: if `id` is in the body, the existing entry is updated; otherwise a new one is created.
+
+    ```http
+    POST /api/content/contact-us
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    <ParamField body="id" type="number">Existing entry ID to update (omit to create).</ParamField>
+    <ParamField body="category" type="string" required>Unique department name (e.g. `Info Desk`).</ParamField>
+    <ParamField body="phoneNumbers" type="string[]">Array of phone number strings. Defaults to `[]`.</ParamField>
+    <ParamField body="time" type="string">Office hours display string (e.g. `09:00 AM - 05:00 PM`).</ParamField>
+    <ParamField body="email" type="string">Contact email address.</ParamField>
+
+    ---
+
+    ### Delete Contact Us Entry
+
+    ```http
+    DELETE /api/content/contact-us/:id
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Contact entry ID to delete.</ParamField>
+
+  </Tab>
+
+  <Tab title="Messing">
+
+    The Messing module manages the club's food and beverage menu as a three-level hierarchy: **Category → SubCategory → Item**. All endpoints are under `/api/messing`, require the **Messing** module permission, and a valid JWT.
+
+    <Tip>
+      Messing categories support image galleries (up to 5 images via Cloudinary). SubCategories and Items are text-only.
+    </Tip>
+
+    ---
+
+    ## Categories
+
+    ### Create Category
+
+    Accepts `multipart/form-data` with up to 5 image files.
+
+    ```http
+    POST /api/messing/category
+    Content-Type: multipart/form-data
+    Client-Type: web
+    ```
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `category` | `string` | Category name (max 200 chars) |
+    | `order` | `number` | Display sort order |
+    | `files` | `File[]` | Up to 5 image files |
+
+    ---
+
+    ### List Categories
+
+    ```http
+    GET /api/messing/category
+    Client-Type: web
+    ```
+
+    Returns all messing categories with their subcategories.
+
+    ---
+
+    ### Get Category by ID
+
+    ```http
+    GET /api/messing/category/:id
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Category ID.</ParamField>
+
+    ---
+
+    ### Update Category
+
+    Accepts `multipart/form-data`. Include `imagesToDelete` (JSON array of Cloudinary URLs) in the body to remove specific existing images before adding new ones.
+
+    ```http
+    PATCH /api/messing/category/:id
+    Content-Type: multipart/form-data
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Category ID.</ParamField>
+
+    | Field | Type | Description |
+    |---|---|---|
+    | `category` | `string` | Updated name |
+    | `order` | `number` | Updated sort order |
+    | `imagesToDelete` | `string` | JSON-encoded array of Cloudinary URLs to remove |
+    | `files` | `File[]` | New image files to add |
+
+    ---
+
+    ### Delete Category
+
+    Deletes the category and cascades to all subcategories and items within it.
+
+    ```http
+    DELETE /api/messing/category/:id
+    Client-Type: web
+    ```
+
+    <Warning>
+      Category deletion is cascading — all subcategories and their items are permanently removed.
+    </Warning>
+
+    ---
+
+    ## SubCategories
+
+    ### Create SubCategory
+
+    ```http
+    POST /api/messing/subcategory
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    ```json
+    {
+      "messingCategoryId": 2,
+      "name": "Grills",
+      "order": 1
+    }
+    ```
+
+    <ParamField body="messingCategoryId" type="number" required>
+      Parent `MessingCategory.id`.
+    </ParamField>
+    <ParamField body="name" type="string" required>
+      SubCategory name (max 200 chars).
+    </ParamField>
+    <ParamField body="order" type="number">Display sort order. Defaults to `0`.</ParamField>
+
+    ---
+
+    ### List SubCategories by Category
+
+    ```http
+    GET /api/messing/subcategory/category/:categoryId
+    Client-Type: web
+    ```
+
+    <ParamField path="categoryId" type="number" required>Parent category ID.</ParamField>
+
+    ---
+
+    ### Get SubCategory by ID
+
+    ```http
+    GET /api/messing/subcategory/:id
+    Client-Type: web
+    ```
+
+    ---
+
+    ### Update SubCategory
+
+    ```http
+    PATCH /api/messing/subcategory/:id
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>SubCategory ID.</ParamField>
+
+    Accepts `name` and/or `order` in the body.
+
+    ---
+
+    ### Delete SubCategory
+
+    Deletes the subcategory and cascades to all items within it.
+
+    ```http
+    DELETE /api/messing/subcategory/:id
+    Client-Type: web
+    ```
+
+    ---
+
+    ## Items
+
+    ### Create Item
+
+    ```http
+    POST /api/messing/item
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    ```json
+    {
+      "messingSubCategoryId": 5,
+      "name": "Chicken Karahi",
+      "description": "Traditional Peshawari Karahi served with naan.",
+      "price": 850.00,
+      "order": 1
+    }
+    ```
+
+    <ParamField body="messingSubCategoryId" type="number" required>
+      Parent `MessingSubCategory.id`. Coerced to `number` by the controller.
+    </ParamField>
+    <ParamField body="name" type="string" required>Item name (max 200 chars).</ParamField>
+    <ParamField body="description" type="string">Optional item description.</ParamField>
+    <ParamField body="price" type="number">
+      Item price as a decimal. Stored with 2 decimal places. Defaults to `0.00`. Coerced to `number` by the controller.
+    </ParamField>
+    <ParamField body="order" type="number">
+      Display sort order within the subcategory. Coerced to `number` by the controller. Defaults to `0`.
+    </ParamField>
+
+    ---
+
+    ### List Items by SubCategory
+
+    ```http
+    GET /api/messing/item/subcategory/:subCategoryId
+    Client-Type: web
+    ```
+
+    <ParamField path="subCategoryId" type="number" required>Parent subcategory ID.</ParamField>
+
+    ---
+
+    ### Get Item by ID
+
+    ```http
+    GET /api/messing/item/:id
+    Client-Type: web
+    ```
+
+    ---
+
+    ### Update Item
+
+    ```http
+    PATCH /api/messing/item/:id
+    Content-Type: application/json
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Item ID.</ParamField>
+
+    Accepts any combination of `name`, `description`, `price`, and `order`.
+
+    ---
+
+    ### Delete Item
+
+    ```http
+    DELETE /api/messing/item/:id
+    Client-Type: web
+    ```
+
+    <ParamField path="id" type="number" required>Item ID to permanently delete.</ParamField>
+
+  </Tab>
+</Tabs>
+
+---
+
+## Data Model Quick Reference
+
+<Accordion title="Content models">
+  | Model | Key fields |
+  |---|---|
+  | `Event` | `id`, `title`, `startDate`, `endDate`, `time`, `venue`, `description`, `images` (JSON array of URLs) |
+  | `Announcement` | `id`, `title`, `description`, `date`, `isActive` |
+  | `ClubRule` | `id`, `content` (LongText), `type` (`CLUB`\|`ROOM`\|`HALL`\|`LAWN`\|`PHOTOSHOOT`), `isActive` |
+  | `AboutUs` | `id`, `clubInfo` (LongText) |
+  | `ClubHistory` | `id`, `description`, `image` (Cloudinary URL or null) |
+  | `PromotionalAd` | `id`, `title`, `description`, `image` (required Cloudinary URL), `isActive` |
+  | `ContactUs` | `id`, `category` (unique), `phoneNumbers` (JSON array), `time`, `email` |
+</Accordion>
+
+<Accordion title="Messing models">
+  | Model | Key fields |
+  |---|---|
+  | `MessingCategory` | `id`, `category` (name), `order`, `images` (JSON array, max 5 URLs) |
+  | `MessingSubCategory` | `id`, `messingCategoryId`, `name`, `order` |
+  | `MessingItem` | `id`, `messingSubCategoryId`, `name`, `description`, `price` (Decimal 30,2), `order` |
+</Accordion>
+
+---
+
+## Code Examples
+
+<CodeGroup>
+```typescript TypeScript — Create Event
+const form = new FormData();
+form.append('title', 'Annual Sports Day');
+form.append('startDate', '2024-08-01');
+form.append('endDate', '2024-08-01');
+form.append('time', '8:00 AM');
+form.append('venue', 'Main Ground');
+form.append('description', 'Annual inter-member sports competition.');
+form.append('images', imageFile1);
+form.append('images', imageFile2);
+
+await fetch('https://admin.peshawarservicesclub.com/api/content/events', {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Client-Type': 'web' },
+  body: form,
+});
+```
+
+```typescript TypeScript — Upsert Club Rule
+await fetch('https://admin.peshawarservicesclub.com/api/content/rules', {
+  method: 'POST',
+  credentials: 'include',
+  headers: {
+    'Content-Type': 'application/json',
+    'Client-Type': 'web',
+  },
+  body: JSON.stringify({
+    content: '<h2>Pool Rules</h2><p>Swimming attire mandatory.</p>',
+    type: 'ROOM',
+    isActive: true,
+  }),
+});
+```
+
+```typescript TypeScript — Create Messing Item
+await fetch('https://admin.peshawarservicesclub.com/api/messing/item', {
+  method: 'POST',
+  credentials: 'include',
+  headers: {
+    'Content-Type': 'application/json',
+    'Client-Type': 'web',
+  },
+  body: JSON.stringify({
+    messingSubCategoryId: 5,
+    name: 'Chicken Karahi',
+    description: 'Traditional Peshawari Karahi served with naan.',
+    price: 850.00,
+    order: 1,
+  }),
+});
+```
+</CodeGroup>

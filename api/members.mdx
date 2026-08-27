@@ -1,0 +1,374 @@
+---
+title: "Member Management API — PSC ERP REST Endpoints"
+sidebarTitle: "Members"
+description: "Create, update, search, and retrieve PSC club members. Covers bulk import, status filtering, FCM token management, and member-facing notification endpoints."
+---
+
+The Members module is the foundation of PSC ERP — every booking, subscription, and notification ties back to a member record. Admin users with the **Members** module permission can perform full CRUD operations, while authenticated members can read their own profile and notifications via the same base path.
+
+<Info>
+  All admin endpoints on this page require the `Members` module permission. The `SUPER_ADMIN` role bypasses all permission checks automatically. Member-facing endpoints (profile, notifications, FCM token) require only a valid member JWT cookie or bearer token.
+</Info>
+
+---
+
+## MemberStatus Enum
+
+The `Actual_Status` field accepts one of the following values defined in the Prisma schema:
+
+| Value | Description |
+|---|---|
+| `REGULAR` | Active regular member |
+| `ABSENT` | Temporarily absent |
+| `CANCELLED` | Membership cancelled |
+| `CLEAR` | Account in good standing |
+| `DEFAULTER` | Has outstanding dues |
+| `DIED` | Deceased member |
+| `HONORARY` | Honorary membership |
+| `SUSPENDED` | Membership suspended |
+| `TERMINATED` | Membership terminated |
+
+---
+
+## Create Member
+
+<Note>
+  Requires `Members` module permission with `create` action.
+</Note>
+
+Creates a single new club member record.
+
+```
+POST /api/member/create/member
+```
+
+### Request Body
+
+<ParamField body="Membership_No" type="string" required>
+  Unique membership number for the member. Must not be empty.
+</ParamField>
+
+<ParamField body="Name" type="string" required>
+  Full name of the member. Maximum 120 characters.
+</ParamField>
+
+<ParamField body="Email" type="string" required>
+  Member email address. Must match a valid email format with minimum 2-character local part.
+</ParamField>
+
+<ParamField body="Contact_No" type="string" required>
+  Pakistan-format phone number (e.g. `03001234567`).
+</ParamField>
+
+<ParamField body="Actual_Status" type="MemberStatus" required>
+  Current membership status. One of: `REGULAR`, `ABSENT`, `CANCELLED`, `CLEAR`, `DEFAULTER`, `DIED`, `HONORARY`, `SUSPENDED`, `TERMINATED`.
+</ParamField>
+
+<ParamField body="Balance" type="string">
+  Account balance as a non-negative decimal string (e.g. `"1500.00"`).
+</ParamField>
+
+<ParamField body="memberType" type="string">
+  Type of member, e.g. `"CIVILIAN"` (default) or `"MILITARY"`.
+</ParamField>
+
+<ParamField body="Other_Details" type="string">
+  Free-text notes or additional details about the member.
+</ParamField>
+
+<ParamField body="Sno" type="number">
+  Optional serial number override. Auto-increments if omitted.
+</ParamField>
+
+### Response
+
+<ResponseField name="Sno" type="number">Auto-incremented primary key.</ResponseField>
+<ResponseField name="Membership_No" type="string">Unique membership identifier.</ResponseField>
+<ResponseField name="Name" type="string">Member full name.</ResponseField>
+<ResponseField name="Email" type="string">Member email address.</ResponseField>
+<ResponseField name="Contact_No" type="string">Member phone number.</ResponseField>
+<ResponseField name="Actual_Status" type="string">Current membership status enum value.</ResponseField>
+<ResponseField name="Balance" type="string">Account balance decimal.</ResponseField>
+<ResponseField name="memberType" type="string">Member classification.</ResponseField>
+<ResponseField name="Status" type="string">Internal activity flag (`"active"` or `"blocked"`).</ResponseField>
+<ResponseField name="createdAt" type="string">ISO 8601 creation timestamp.</ResponseField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/member/create/member \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "Membership_No": "PSC-1001",
+    "Name": "Ahmed Khan",
+    "Email": "ahmed.khan@example.com",
+    "Contact_No": "03001234567",
+    "Actual_Status": "CLEAR",
+    "Balance": "0.00",
+    "memberType": "CIVILIAN"
+  }'
+```
+
+---
+
+## Create Bulk Members
+
+<Note>
+  Requires `Members` module permission with `create` action.
+</Note>
+
+Imports an array of member records in a single request. Useful for migrating legacy data.
+
+```
+POST /api/member/create/bulk/members
+```
+
+### Request Body
+
+Send a JSON array of `CreateMemberDto` objects. Each object follows the same schema as [Create Member](#create-member) above.
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/member/create/bulk/members \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '[
+    {
+      "Membership_No": "PSC-1002",
+      "Name": "Sara Ahmed",
+      "Email": "sara@example.com",
+      "Contact_No": "03111234567",
+      "Actual_Status": "REGULAR"
+    },
+    {
+      "Membership_No": "PSC-1003",
+      "Name": "Bilal Malik",
+      "Email": "bilal@example.com",
+      "Contact_No": "03211234567",
+      "Actual_Status": "CLEAR"
+    }
+  ]'
+```
+
+---
+
+## Update Member
+
+<Note>
+  Requires `Members` module permission with `update` action.
+</Note>
+
+Partially updates an existing member's fields. All body fields are optional — only supplied fields are changed.
+
+```
+PATCH /api/member/update/member?memberID={memberID}
+```
+
+### Query Parameters
+
+<ParamField query="memberID" type="string" required>
+  The `Membership_No` of the member to update.
+</ParamField>
+
+### Request Body
+
+Any subset of `CreateMemberDto` fields. See [Create Member](#create-member) for the full field list.
+
+```bash title="cURL Example"
+curl -X PATCH "https://admin.peshawarservicesclub.com/api/member/update/member?memberID=PSC-1001" \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{"Actual_Status": "SUSPENDED", "Balance": "250.00"}'
+```
+
+---
+
+## Delete Member
+
+<Note>
+  Requires `Members` module permission with `delete` action.
+</Note>
+
+Removes a member record permanently. This action cannot be undone.
+
+```
+DELETE /api/member/remove/member?memberID={memberID}
+```
+
+### Query Parameters
+
+<ParamField query="memberID" type="string" required>
+  The `Membership_No` of the member to delete.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/member/remove/member?memberID=PSC-1001" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## List Members (Paginated)
+
+<Note>
+  Requires `Members` module permission with `read` action.
+</Note>
+
+Returns a paginated list of club members. Supports text search and status filtering.
+
+```
+GET /api/member/get/members
+```
+
+### Query Parameters
+
+<ParamField query="page" type="number" default="1">
+  Page number for pagination.
+</ParamField>
+
+<ParamField query="limit" type="number" default="50">
+  Number of records per page.
+</ParamField>
+
+<ParamField query="search" type="string">
+  Full-text search against `Name`, `Membership_No`, or `Email`.
+</ParamField>
+
+<ParamField query="status" type="string">
+  Filter by `Actual_Status` enum value (e.g. `CLEAR`, `DEFAULTER`).
+</ParamField>
+
+### Response
+
+<ResponseField name="data" type="Member[]">
+  Array of member objects for the requested page.
+</ResponseField>
+<ResponseField name="total" type="number">
+  Total number of members matching the filter.
+</ResponseField>
+<ResponseField name="page" type="number">
+  Current page number returned.
+</ResponseField>
+<ResponseField name="limit" type="number">
+  Page size used for this query.
+</ResponseField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/member/get/members?page=1&limit=25&status=CLEAR" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Search Members
+
+<Note>
+  Requires `Members` module permission with `read` action.
+</Note>
+
+Lightweight search endpoint returning matching members by name, membership number, or email. Intended for autocomplete/typeahead UI.
+
+```
+GET /api/member/search/members?searchFor={query}
+```
+
+### Query Parameters
+
+<ParamField query="searchFor" type="string" required>
+  The search string to match against member name, `Membership_No`, and email.
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/member/search/members?searchFor=Ahmed" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Get Own Profile
+
+Authenticated member retrieves their own profile. Requires a valid member `access_token` cookie (or bearer token for mobile).
+
+```
+GET /api/member/get/member
+```
+
+<ResponseField name="Membership_No" type="string">The member's unique ID.</ResponseField>
+<ResponseField name="Name" type="string">Full name.</ResponseField>
+<ResponseField name="Email" type="string">Email address.</ResponseField>
+<ResponseField name="Contact_No" type="string">Phone number.</ResponseField>
+<ResponseField name="Actual_Status" type="string">Current membership status.</ResponseField>
+<ResponseField name="Balance" type="string">Account balance.</ResponseField>
+<ResponseField name="memberType" type="string">Member classification.</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/member/get/member \
+  -H "Client-Type: web" \
+  --cookie "access_token=<member_token>"
+```
+
+---
+
+## Update FCM Token
+
+Stores or updates the Firebase Cloud Messaging token for push notification delivery to the member's device.
+
+```
+PATCH /api/member/fcm-token
+```
+
+### Request Body
+
+<ParamField body="fcmToken" type="string" required>
+  The Firebase Cloud Messaging device token.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/member/fcm-token \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<member_token>" \
+  -d '{"fcmToken": "eKp9X...firebase_token"}'
+```
+
+---
+
+## Get Member Notifications
+
+Returns the list of notifications delivered to the authenticated member's inbox.
+
+```
+GET /api/member/notifications
+```
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/member/notifications \
+  -H "Client-Type: web" \
+  --cookie "access_token=<member_token>"
+```
+
+---
+
+## Get Unseen Notification Count
+
+Returns the count of notifications the member has not yet viewed. Used to render badge counters in the mobile app.
+
+```
+GET /api/member/notifications/un-seen-count
+```
+
+### Response
+
+<ResponseField name="count" type="number">
+  Number of unread/unseen notifications.
+</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/member/notifications/un-seen-count \
+  -H "Client-Type: web" \
+  --cookie "access_token=<member_token>"
+```

@@ -1,0 +1,333 @@
+---
+title: "Admin Management API — PSC ERP Auth Endpoints"
+sidebarTitle: "Admins"
+description: "Manage admin accounts, roles, and granular module permissions. All admin CRUD lives under /api/auth/. Covers the v2 permission matrix format and reservation history."
+---
+
+Admin management in PSC ERP is handled under the `/api/auth/` controller alongside authentication. This co-location keeps credential lifecycle and identity operations in one place. Only a `SUPER_ADMIN` or an `ADMIN` with the **Admins** module permission can create, update, or remove admin accounts.
+
+<Info>
+  The `SUPER_ADMIN` role bypasses all module permission checks. `ADMIN` accounts need the `Admins` module permission with the appropriate action (`create`, `update`, `delete`, `read`) to access these endpoints.
+</Info>
+
+---
+
+## Admin Roles
+
+| Role | Description |
+|---|---|
+| `SUPER_ADMIN` | Full unrestricted access to all modules and operations |
+| `ADMIN` | Access limited to modules explicitly granted in the permissions JSON |
+
+---
+
+## Permission Matrix Format
+
+Admin permissions are stored as a structured JSON object (version 2). The `modules` key maps each module name to an object of boolean action flags. Only actions listed in `MODULE_CAPABILITIES` for that module can be set to `true`.
+
+```json title="Permission Matrix Example"
+{
+  "version": 2,
+  "modules": {
+    "Members": {
+      "read": true,
+      "create": true,
+      "update": true,
+      "delete": false
+    },
+    "Rooms": {
+      "read": true,
+      "create": false,
+      "update": true,
+      "delete": false
+    },
+    "Halls": {
+      "read": true,
+      "create": true,
+      "update": true,
+      "delete": true
+    }
+  }
+}
+```
+
+<Accordion title="Available Module Names">
+  The following module names are valid keys in the `modules` object. Each supports actions from the set `read`, `create`, `update`, `delete` — but only the actions that are listed in `MODULE_CAPABILITIES` for that module will take effect. Setting an unsupported action to `true` is silently ignored.
+
+  | Module Name | Supported Actions |
+  |---|---|
+  | `Dashboard` | `read` |
+  | `Bookings` | `read` |
+  | `Calendar` | `read` |
+  | `Notifications` | `read`, `create`, `delete` |
+  | `Members` | `read`, `create`, `update`, `delete` |
+  | `Rooms` | `read`, `create`, `update`, `delete` |
+  | `Room Types` | `read`, `create`, `update`, `delete` |
+  | `Room Bookings` | `read`, `create`, `update`, `delete` |
+  | `Halls` | `read`, `create`, `update`, `delete` |
+  | `Hall Bookings` | `read`, `create`, `update`, `delete` |
+  | `Lawns` | `read`, `create`, `update`, `delete` |
+  | `Lawn Categories` | `read`, `create`, `update`, `delete` |
+  | `Lawn Bookings` | `read`, `create`, `update`, `delete` |
+  | `Photoshoot` | `read`, `create`, `update`, `delete` |
+  | `Photoshoot Bookings` | `read`, `create`, `update`, `delete` |
+  | `Sports` | `read`, `create`, `update`, `delete` |
+  | `Accounts` | `read`, `create`, `update`, `delete` |
+  | `Affiliated Clubs` | `read`, `create`, `update`, `delete` |
+  | `Contents` | `read`, `create`, `update`, `delete` |
+  | `Admin Reservations` | `read`, `update` |
+  | `Messing` | `read`, `create`, `update`, `delete` |
+  | `Admins` | `read`, `create`, `update`, `delete` |
+  | `Feedback` | `read` |
+  | `Search` | `read` |
+  | `Room Reports` | `read` |
+  | `Hall Reports` | `read` |
+  | `Photoshoot Reports` | `read` |
+</Accordion>
+
+---
+
+## Create Admin
+
+<Note>
+  Requires `Admins` module permission with `create` action, or `SUPER_ADMIN` role.
+</Note>
+
+Creates a new admin account. The `permissions` field should be a valid v2 permission matrix JSON object (see format above). Omit `permissions` to create an admin with no module access.
+
+```
+POST /api/auth/create/admin
+```
+
+### Request Body
+
+<ParamField body="name" type="string" required>
+  Full display name of the admin.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  Admin email address. Must be unique across all admin accounts.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  Account password. Minimum 6 characters.
+</ParamField>
+
+<ParamField body="role" type="string" required>
+  Must be either `"SUPER_ADMIN"` or `"ADMIN"`.
+</ParamField>
+
+<ParamField body="updates" type="object">
+  Optional additional payload passed through to the service layer (e.g. initial permissions assignment).
+</ParamField>
+
+### Response
+
+<ResponseField name="id" type="number">Auto-incremented admin ID.</ResponseField>
+<ResponseField name="name" type="string">Admin display name.</ResponseField>
+<ResponseField name="email" type="string">Admin email address.</ResponseField>
+<ResponseField name="role" type="string">Assigned role (`SUPER_ADMIN` or `ADMIN`).</ResponseField>
+<ResponseField name="permissions" type="object">The stored permission matrix JSON.</ResponseField>
+<ResponseField name="createdAt" type="string">ISO 8601 timestamp of account creation.</ResponseField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/auth/create/admin \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<super_admin_token>" \
+  -d '{
+    "name": "Ops Manager",
+    "email": "ops@peshawarservicesclub.com",
+    "password": "securePass123",
+    "role": "ADMIN",
+    "updates": {
+      "permissions": {
+        "version": 2,
+        "modules": {
+          "Members": { "read": true, "create": false, "update": true, "delete": false },
+          "Rooms": { "read": true, "create": true, "update": true, "delete": false }
+        }
+      }
+    }
+  }'
+```
+
+---
+
+## Update Admin
+
+<Note>
+  Requires `Admins` module permission with `update` action, or `SUPER_ADMIN` role.
+</Note>
+
+Partially updates an admin's name, email, password, role, or permissions. All body fields are optional.
+
+```
+PATCH /api/auth/update/admin?adminID={adminID}
+```
+
+### Query Parameters
+
+<ParamField query="adminID" type="string" required>
+  Numeric ID of the admin to update.
+</ParamField>
+
+### Request Body
+
+Any subset of `CreateAdminDto` fields:
+
+<ParamField body="name" type="string">Updated display name.</ParamField>
+<ParamField body="email" type="string">New unique email address.</ParamField>
+<ParamField body="password" type="string">New password (minimum 6 characters).</ParamField>
+<ParamField body="role" type="string">New role: `"SUPER_ADMIN"` or `"ADMIN"`.</ParamField>
+<ParamField body="updates" type="object">Additional updates including new permissions matrix.</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH "https://admin.peshawarservicesclub.com/api/auth/update/admin?adminID=3" \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<super_admin_token>" \
+  -d '{
+    "name": "Senior Ops Manager",
+    "updates": {
+      "permissions": {
+        "version": 2,
+        "modules": {
+          "Members": { "read": true, "create": true, "update": true, "delete": true }
+        }
+      }
+    }
+  }'
+```
+
+---
+
+## Delete Admin
+
+<Note>
+  Requires `Admins` module permission with `delete` action, or `SUPER_ADMIN` role.
+</Note>
+
+Permanently removes an admin account. This operation cannot be undone.
+
+```
+DELETE /api/auth/remove/admin?adminID={adminID}
+```
+
+### Query Parameters
+
+<ParamField query="adminID" type="string" required>
+  Numeric ID of the admin to remove.
+</ParamField>
+
+<Warning>
+  Deleting a `SUPER_ADMIN` account may be restricted depending on service-layer guard logic. Ensure at least one `SUPER_ADMIN` account remains active.
+</Warning>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/auth/remove/admin?adminID=3" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<super_admin_token>"
+```
+
+---
+
+## List Admins
+
+<Note>
+  Requires `Admins` module permission with `read` action, or `SUPER_ADMIN` role.
+</Note>
+
+Returns all admin accounts with their roles and permission matrices.
+
+```
+GET /api/auth/admins
+```
+
+### Response
+
+Returns an array of admin objects.
+
+<ResponseField name="id" type="number">Admin record ID.</ResponseField>
+<ResponseField name="name" type="string">Admin display name.</ResponseField>
+<ResponseField name="email" type="string">Login email.</ResponseField>
+<ResponseField name="role" type="string">`SUPER_ADMIN` or `ADMIN`.</ResponseField>
+<ResponseField name="permissions" type="object">Full v2 permission matrix.</ResponseField>
+<ResponseField name="createdBy" type="string">Name of the admin who created this account.</ResponseField>
+<ResponseField name="createdAt" type="string">ISO 8601 creation timestamp.</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/auth/admins \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Get Admin Reservations
+
+<Note>
+  Requires `Admin Reservations` module permission with `read` action.
+</Note>
+
+Returns facility reservations made by a specific admin, optionally filtered by date range. Aggregates reservations across rooms, halls, lawns, and photoshoots.
+
+```
+GET /api/auth/reservations?adminId={adminId}&fromDate={date}&toDate={date}
+```
+
+### Query Parameters
+
+<ParamField query="adminId" type="string" required>
+  Numeric ID of the admin whose reservations to retrieve.
+</ParamField>
+
+<ParamField query="fromDate" type="string">
+  Start of date range in `YYYY-MM-DD` format (inclusive).
+</ParamField>
+
+<ParamField query="toDate" type="string">
+  End of date range in `YYYY-MM-DD` format (inclusive).
+</ParamField>
+
+### Response
+
+<ResponseField name="rooms" type="RoomReservation[]">
+  Room reservations made by this admin.
+</ResponseField>
+<ResponseField name="halls" type="HallReservation[]">
+  Hall reservations made by this admin.
+</ResponseField>
+<ResponseField name="lawns" type="LawnReservation[]">
+  Lawn reservations made by this admin.
+</ResponseField>
+<ResponseField name="photoshoots" type="PhotoshootReservation[]">
+  Photoshoot reservations made by this admin.
+</ResponseField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/auth/reservations?adminId=2&fromDate=2025-01-01&toDate=2025-01-31" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Auth Utility Endpoints
+
+These authentication-related endpoints are also part of the `/api/auth/` controller and do not require the `Admins` module permission.
+
+<CardGroup cols={2}>
+  <Card title="POST /api/auth/login/admin" icon="right-to-bracket">
+    Authenticates an admin with email and password. Sets `access_token` and `refresh_token` cookies for web clients. Returns bare tokens for `Client-Type: native`.
+  </Card>
+  <Card title="POST /api/auth/logout" icon="right-from-bracket">
+    Clears the `access_token` and `refresh_token` cookies for web clients.
+  </Card>
+  <Card title="POST /api/auth/refresh-tokens" icon="rotate">
+    Uses the `refresh_token` cookie (or bearer token) to issue a new access/refresh token pair.
+  </Card>
+  <Card title="GET /api/auth/user-who" icon="circle-user">
+    Returns the currently authenticated user's identity, role, and normalized permission matrix. Used on app load.
+  </Card>
+</CardGroup>

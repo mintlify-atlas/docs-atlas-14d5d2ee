@@ -1,0 +1,291 @@
+---
+title: "Photoshoot Studio API — PSC ERP Facility Endpoints"
+sidebarTitle: "Photoshoot"
+description: "Manage photoshoot studio listings with member and guest pricing, image galleries, scheduled out-of-order periods, admin reservations, and booking activity logs."
+---
+
+The Photoshoot module manages PSC's photography studio spaces. Each `Photoshoot` record stores member and guest pricing, an image gallery (JSON array), a current booking status, and a list of scheduled out-of-order periods. Studios can be reserved by admins for exclusive use or blocked via out-of-order entries when unavailable.
+
+<Info>
+  All create, update, delete, and reserve operations require the `Photoshoot` module permission. The booking log endpoint additionally accepts the `Photoshoot Bookings` or `Calendar` module permission. Read-only listing endpoints require only a valid JWT.
+</Info>
+
+---
+
+## Get All Photoshoots
+
+Returns all photoshoot studio records, including pricing, images, status flags, and out-of-order schedules. Requires any valid JWT.
+
+```
+GET /api/photoshoot/get/photoShoots
+```
+
+<ResponseField name="id" type="number">Photoshoot studio ID.</ResponseField>
+<ResponseField name="description" type="string">Optional studio description.</ResponseField>
+<ResponseField name="memberCharges" type="string">Per-session member rate (decimal string).</ResponseField>
+<ResponseField name="guestCharges" type="string">Per-session guest rate (decimal string).</ResponseField>
+<ResponseField name="images" type="string[]">JSON array of studio image URLs (up to 5).</ResponseField>
+<ResponseField name="isActive" type="boolean">Whether the studio accepts bookings.</ResponseField>
+<ResponseField name="isBooked" type="boolean">Whether the studio has an active booking right now.</ResponseField>
+<ResponseField name="isReserved" type="boolean">Whether an admin has reserved the studio.</ResponseField>
+<ResponseField name="outOfOrders" type="PhotoshootOutOfOrderDto[]">Scheduled out-of-order periods.</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/photoshoot/get/photoShoots \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Get Available Photoshoots
+
+Returns photoshoot studios that are currently active and not reserved or booked. Response shape is identical to [Get All Photoshoots](#get-all-photoshoots). Requires any valid JWT.
+
+```
+GET /api/photoshoot/get/photoShoots/available
+```
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/photoshoot/get/photoShoots/available \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Create Photoshoot
+
+<Note>
+  Requires `Photoshoot` module permission with `create` action.
+</Note>
+
+Accepts `multipart/form-data`. Up to 5 studio images can be uploaded via the `files` field.
+
+```
+POST /api/photoshoot/create/photoShoot
+```
+
+<ParamField body="memberCharges" type="string" required>
+  Member per-session charge — non-negative decimal string (e.g. `"5000.00"`).
+</ParamField>
+
+<ParamField body="guestCharges" type="string" required>
+  Guest per-session charge — non-negative decimal string.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Optional text description of the studio.
+</ParamField>
+
+<ParamField body="images" type="string[]">
+  Existing image URLs to include (used when providing pre-hosted images).
+</ParamField>
+
+<ParamField body="existingimgs" type="string[]">
+  Previously uploaded image URLs to retain (typically empty on create).
+</ParamField>
+
+<ParamField body="outOfOrders" type="PhotoshootOutOfOrderDto[]">
+  Initial out-of-order periods. Each requires `reason` (string), `startDate` (ISO date), and `endDate` (ISO date).
+</ParamField>
+
+<ParamField body="files" type="file[]">
+  Up to 5 image files (`multipart/form-data` field: `files`).
+</ParamField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/photoshoot/create/photoShoot \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "memberCharges=5000.00" \
+  -F "guestCharges=8000.00" \
+  -F "description=Main studio with backdrop options and ring lights" \
+  -F "files=@/path/to/studio1.jpg" \
+  -F "files=@/path/to/studio2.jpg"
+```
+
+---
+
+## Update Photoshoot
+
+<Note>
+  Requires `Photoshoot` module permission with `update` action.
+</Note>
+
+Partially updates a photoshoot studio. Accepts `multipart/form-data`. Include `id` in the body to identify the record. Pass `existingimgs` to retain previously uploaded images.
+
+```
+PATCH /api/photoshoot/update/photoShoot
+```
+
+<ParamField body="id" type="string" required>
+  ID of the photoshoot studio to update.
+</ParamField>
+
+<ParamField body="memberCharges" type="string">Updated member charge.</ParamField>
+<ParamField body="guestCharges" type="string">Updated guest charge.</ParamField>
+<ParamField body="description" type="string">Updated description.</ParamField>
+<ParamField body="existingimgs" type="string[]">Image URLs to keep from the previous set.</ParamField>
+<ParamField body="outOfOrders" type="PhotoshootOutOfOrderDto[]">
+  Replaces the full out-of-order list. Each item: `id` (optional), `reason`, `startDate`, `endDate`.
+</ParamField>
+<ParamField body="files" type="file[]">
+  New image files to add (up to 5 total with `existingimgs`).
+</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/photoshoot/update/photoShoot \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "id=1" \
+  -F "memberCharges=5500.00" \
+  -F "existingimgs=https://cdn.psc.com/photoshoot/studio1.jpg" \
+  -F "outOfOrders=[{\"reason\":\"Equipment maintenance\",\"startDate\":\"2025-08-05\",\"endDate\":\"2025-08-07\"}]"
+```
+
+---
+
+## Delete Photoshoot
+
+<Note>
+  Requires `Photoshoot` module permission with `delete` action.
+</Note>
+
+Permanently removes a photoshoot studio record. This cannot be undone.
+
+```
+DELETE /api/photoshoot/delete/photoShoot?id={id}
+```
+
+<ParamField query="id" type="string" required>
+  Numeric ID of the photoshoot studio to delete.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/photoshoot/delete/photoShoot?id=2" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Reserve / Unreserve Photoshoots
+
+<Note>
+  Requires `Photoshoot` module permission with `update` action.
+</Note>
+
+Bulk-reserves or releases photoshoot studios for administrative use over a date and time-slot range. Studio IDs must be numeric.
+
+```
+PATCH /api/photoshoot/reserve/photoshoots
+```
+
+<ParamField body="photoshootIds" type="number[]" required>
+  Array of numeric photoshoot studio IDs to reserve or release.
+</ParamField>
+
+<ParamField body="reserve" type="boolean" required>
+  `true` to reserve, `false` to release.
+</ParamField>
+
+<ParamField body="timeSlot" type="string" required>
+  Time slot for the reservation: `MORNING`, `EVENING`, `NIGHT`, or `DAY`.
+</ParamField>
+
+<ParamField body="reserveFrom" type="string">
+  Reservation start date/datetime.
+</ParamField>
+
+<ParamField body="reserveTo" type="string">
+  Reservation end date/datetime.
+</ParamField>
+
+<ParamField body="remarks" type="string">
+  Optional internal note about the purpose of the reservation.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/photoshoot/reserve/photoshoots \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "photoshootIds": [1],
+    "reserve": true,
+    "timeSlot": "MORNING",
+    "reserveFrom": "2025-09-15",
+    "reserveTo": "2025-09-15",
+    "remarks": "Reserved for club promotional shoot"
+  }'
+```
+
+---
+
+## Photoshoot Logs
+
+<Note>
+  Requires `Photoshoot Bookings` or `Calendar` module permission with `read` action.
+</Note>
+
+Returns the booking and reservation activity log for a specific photoshoot studio over a date range.
+
+```
+GET /api/photoshoot/logs?photoshootId={photoshootId}&from={from}&to={to}
+```
+
+<ParamField query="photoshootId" type="string" required>
+  Numeric ID of the photoshoot studio.
+</ParamField>
+
+<ParamField query="from" type="string" required>
+  Start date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="to" type="string" required>
+  End date (`YYYY-MM-DD`).
+</ParamField>
+
+<ResponseField name="bookings" type="PhotoshootBooking[]">
+  Confirmed and pending bookings within the date range.
+</ResponseField>
+<ResponseField name="reservations" type="PhotoshootReservation[]">
+  Admin reservations within the date range.
+</ResponseField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/photoshoot/logs?photoshootId=1&from=2025-09-01&to=2025-09-30" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Out-of-Order Periods
+
+Out-of-order periods are submitted as part of the create or update body. Each period blocks the studio from being booked on the specified date range.
+
+```json title="PhotoshootOutOfOrderDto Example"
+{
+  "reason": "Electrical maintenance",
+  "startDate": "2025-10-01",
+  "endDate": "2025-10-03"
+}
+```
+
+<ParamField body="id" type="number">
+  Optional ID — present when updating an existing out-of-order record.
+</ParamField>
+
+<ParamField body="reason" type="string" required>
+  Human-readable explanation for the closure.
+</ParamField>
+
+<ParamField body="startDate" type="string" required>
+  Start of the out-of-order window (`YYYY-MM-DD` or ISO string).
+</ParamField>
+
+<ParamField body="endDate" type="string" required>
+  End of the out-of-order window (`YYYY-MM-DD` or ISO string).
+</ParamField>

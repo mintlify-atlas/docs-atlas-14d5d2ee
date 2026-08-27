@@ -1,0 +1,464 @@
+---
+title: "Rooms & Room Types API — PSC ERP Facility Endpoints"
+sidebarTitle: "Rooms"
+description: "Manage room types with tiered pricing and image galleries, individual rooms with out-of-order periods, admin reservations, availability checks, and calendar date statuses."
+---
+
+The Rooms module manages PSC's accommodation inventory across two tiers: **Room Types** (templates with pricing and images) and **Rooms** (physical units assigned to a type). Admins can block individual rooms from booking via out-of-order records, or bulk-reserve them for administrative use. Members and admins use the availability and calendar endpoints for booking flows.
+
+<Info>
+  Room Type management requires the `Room Types` module permission. Room CRUD and reservations require the `Rooms` module permission. Availability, calendar, and log read endpoints only require a valid JWT (`JwtAccGuard`) without a specific module permission.
+</Info>
+
+---
+
+## Room Type Endpoints
+
+Room Types act as pricing templates. Each type has a name, three pricing tiers (member, guest, armed forces), and an images JSON array storing up to 5 photo URLs.
+
+### Create Room Type
+
+<Note>
+  Requires `Room Types` module permission with `create` action.
+</Note>
+
+Accepts `multipart/form-data`. Up to 5 images can be uploaded in the `files` field.
+
+```
+POST /api/room/create/roomType
+```
+
+<ParamField body="type" type="string" required>
+  Display name for this room type (e.g. `"Standard Single"`, `"Executive Suite"`).
+</ParamField>
+
+<ParamField body="priceMember" type="string" required>
+  Nightly rate for club members. Must be a non-negative decimal string (e.g. `"2500.00"`).
+</ParamField>
+
+<ParamField body="priceGuest" type="string" required>
+  Nightly rate for guest bookings.
+</ParamField>
+
+<ParamField body="priceForces" type="string" required>
+  Nightly rate for armed forces personnel.
+</ParamField>
+
+<ParamField body="files" type="file[]">
+  Up to 5 image files (`multipart/form-data` field name: `files`).
+</ParamField>
+
+<ParamField body="existingimgs" type="string[]">
+  Array of existing image URLs to retain (used on updates; typically empty on create).
+</ParamField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/room/create/roomType \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "type=Standard Single" \
+  -F "priceMember=2500.00" \
+  -F "priceGuest=3500.00" \
+  -F "priceForces=2000.00" \
+  -F "files=@/path/to/room1.jpg"
+```
+
+---
+
+### Update Room Type
+
+<Note>
+  Requires `Room Types` module permission with `update` action.
+</Note>
+
+Accepts `multipart/form-data`. Pass `existingimgs` to retain previously uploaded images alongside any new `files`.
+
+```
+PATCH /api/room/update/roomType?id={id}
+```
+
+<ParamField query="id" type="string" required>
+  Numeric ID of the room type to update.
+</ParamField>
+
+<ParamField body="type" type="string">Updated type name.</ParamField>
+<ParamField body="priceMember" type="string">Updated member rate.</ParamField>
+<ParamField body="priceGuest" type="string">Updated guest rate.</ParamField>
+<ParamField body="priceForces" type="string">Updated armed forces rate.</ParamField>
+<ParamField body="existingimgs" type="string[]">URLs of images to keep from the previous set.</ParamField>
+<ParamField body="files" type="file[]">New image files to append (up to 5 total).</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH "https://admin.peshawarservicesclub.com/api/room/update/roomType?id=2" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "priceMember=2800.00" \
+  -F "existingimgs=https://cdn.psc.com/rooms/std1.jpg"
+```
+
+---
+
+### Get All Room Types
+
+Returns all room types with their pricing and image arrays. Requires any valid JWT.
+
+```
+GET /api/room/get/roomTypes
+```
+
+<ResponseField name="id" type="number">Room type ID.</ResponseField>
+<ResponseField name="type" type="string">Type display name.</ResponseField>
+<ResponseField name="priceMember" type="string">Member pricing.</ResponseField>
+<ResponseField name="priceGuest" type="string">Guest pricing.</ResponseField>
+<ResponseField name="priceForces" type="string">Armed forces pricing.</ResponseField>
+<ResponseField name="images" type="string[]">JSON array of image URLs (up to 5).</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/room/get/roomTypes \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Delete Room Type
+
+<Note>
+  Requires `Room Types` module permission with `delete` action.
+</Note>
+
+```
+DELETE /api/room/delete/roomType?id={id}
+```
+
+<ParamField query="id" type="string" required>
+  Numeric ID of the room type to delete. Deletes cascade to associated rooms.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/room/delete/roomType?id=2" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Room Endpoints
+
+Rooms are physical units linked to a Room Type. Each room has a unique number, an active flag, and optional out-of-order periods. Images are inherited from the parent Room Type.
+
+### Create Room
+
+<Note>
+  Requires `Rooms` module permission with `create` action.
+</Note>
+
+```
+POST /api/room/create/room
+```
+
+<ParamField body="roomNumber" type="string" required>
+  Unique room identifier (non-negative integer string, e.g. `"101"`).
+</ParamField>
+
+<ParamField body="roomTypeId" type="string" required>
+  ID of the parent Room Type.
+</ParamField>
+
+<ParamField body="isActive" type="boolean" required>
+  Whether this room is available for bookings.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Optional notes visible to staff.
+</ParamField>
+
+<ParamField body="outOfOrders" type="RoomOutOfOrderDto[]">
+  Initial out-of-order periods. Each item requires `reason` (string), `startDate` (ISO date string), and `endDate` (ISO date string).
+</ParamField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/room/create/room \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "roomNumber": "101",
+    "roomTypeId": "1",
+    "isActive": true,
+    "description": "Ground floor, garden view"
+  }'
+```
+
+---
+
+### Update Room
+
+<Note>
+  Requires `Rooms` module permission with `update` action.
+</Note>
+
+```
+PATCH /api/room/update/room
+```
+
+Send the full `RoomDto` body including the `id` field to identify which room to update.
+
+<ParamField body="id" type="string | number" required>
+  Numeric ID of the room to update.
+</ParamField>
+
+<ParamField body="roomNumber" type="string">Updated room number.</ParamField>
+<ParamField body="roomTypeId" type="string">New room type assignment.</ParamField>
+<ParamField body="isActive" type="boolean | string">Pass `true`/`false` or `"true"`/`"false"`.</ParamField>
+<ParamField body="description" type="string">Updated description.</ParamField>
+<ParamField body="outOfOrders" type="RoomOutOfOrderDto[]">
+  Replaces the full out-of-order list. Each item: `id` (optional), `reason`, `startDate`, `endDate`.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/room/update/room \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "id": 5,
+    "roomNumber": "101",
+    "roomTypeId": "1",
+    "isActive": false,
+    "description": "Under renovation",
+    "outOfOrders": [
+      { "reason": "Renovation", "startDate": "2025-02-01", "endDate": "2025-02-28" }
+    ]
+  }'
+```
+
+---
+
+### Delete Room
+
+<Note>
+  Requires `Rooms` module permission with `delete` action.
+</Note>
+
+```
+DELETE /api/room/delete/room?id={id}
+```
+
+<ParamField query="id" type="string" required>
+  Numeric ID of the room to delete.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/room/delete/room?id=5" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Get All Rooms
+
+Returns all room records with their type, status, and out-of-order periods. Requires any valid JWT.
+
+```
+GET /api/room/get/rooms
+```
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/room/get/rooms \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Get Room Categories
+
+Returns rooms grouped by their Room Type. Useful for category-view UIs.
+
+```
+GET /api/room/get/rooms/categories
+```
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/room/get/rooms/categories \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Get Available Rooms (Admin)
+
+Returns rooms of a specific type that are currently not booked or reserved.
+
+```
+GET /api/room/get/rooms/available?roomTypeId={roomTypeId}
+```
+
+<ParamField query="roomTypeId" type="string" required>
+  ID of the Room Type to filter by.
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/room/get/rooms/available?roomTypeId=1" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Room Reservations
+
+Admin reservations block rooms from member bookings for a date range (e.g. for VIP use or maintenance scheduling). This is distinct from out-of-order records.
+
+### Reserve / Unreserve Rooms
+
+<Note>
+  Requires `Rooms` module permission with `update` action.
+</Note>
+
+```
+PATCH /api/room/reserve/rooms
+```
+
+<ParamField body="roomIds" type="string[]" required>
+  Array of room IDs (as strings) to reserve or release.
+</ParamField>
+
+<ParamField body="reserve" type="boolean" required>
+  `true` to reserve, `false` to release the reservation.
+</ParamField>
+
+<ParamField body="reserveFrom" type="string">
+  Start date/datetime of the reservation (`YYYY-MM-DD` or ISO string).
+</ParamField>
+
+<ParamField body="reserveTo" type="string">
+  End date/datetime of the reservation.
+</ParamField>
+
+<ParamField body="remarks" type="string">
+  Optional internal note about the reason for reservation.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/room/reserve/rooms \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "roomIds": ["3", "4"],
+    "reserve": true,
+    "reserveFrom": "2025-03-10",
+    "reserveTo": "2025-03-15",
+    "remarks": "VIP delegation visit"
+  }'
+```
+
+---
+
+## Member-Facing Availability
+
+### Check Available Rooms for Dates
+
+Used by the member mobile app to find available rooms for a given date range and type before initiating a booking.
+
+```
+POST /api/room/member/check/rooms/available?roomType={roomTypeId}
+```
+
+<ParamField query="roomType" type="string" required>
+  Room Type ID to filter by.
+</ParamField>
+
+<ParamField body="from" type="string" required>
+  Check-in date in `YYYY-MM-DD` format.
+</ParamField>
+
+<ParamField body="to" type="string" required>
+  Check-out date in `YYYY-MM-DD` format.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X POST "https://admin.peshawarservicesclub.com/api/room/member/check/rooms/available?roomType=1" \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<member_token>" \
+  -d '{"from": "2025-04-01", "to": "2025-04-05"}'
+```
+
+---
+
+## Room Logs & Calendar
+
+### Get Room Logs
+
+Returns the booking/reservation history for a specific room between two dates.
+
+```
+GET /api/room/logs?roomId={roomId}&from={from}&to={to}
+```
+
+<ParamField query="roomId" type="string" required>
+  Numeric ID of the room.
+</ParamField>
+
+<ParamField query="from" type="string" required>
+  Start date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="to" type="string" required>
+  End date (`YYYY-MM-DD`).
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/room/logs?roomId=3&from=2025-01-01&to=2025-01-31" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Get Date Statuses (Calendar)
+
+Returns the availability status of rooms for each date in the given range. Pass a comma-separated list of room IDs to filter; omit to get all rooms.
+
+```
+GET /api/room/date-statuses?from={from}&to={to}&roomIds={ids}
+```
+
+<ParamField query="from" type="string" required>
+  Start date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="to" type="string" required>
+  End date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="roomIds" type="string">
+  Comma-separated room IDs (e.g. `"1,2,5"`). Returns all rooms if omitted.
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/room/date-statuses?from=2025-04-01&to=2025-04-30&roomIds=1,2,3" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Get Room Calendar
+
+Returns a full calendar view of all room booking and reservation data.
+
+```
+GET /api/room/calendar
+```
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/room/calendar \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```

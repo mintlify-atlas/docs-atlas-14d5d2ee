@@ -1,0 +1,149 @@
+---
+title: "PSC ERP Admin Portal — Architecture and Route Map"
+sidebarTitle: "Overview"
+description: "Explore the Vite + React 18 admin portal's tech stack, all protected routes, and the withPermissions HOC that enforces granular role-based access control."
+---
+
+The PSC ERP Admin Portal is a single-page application served at port 5173 (or at `https://admin.peshawarservicesclub.com`) that gives club staff complete visibility over members, bookings, accounts, content, and more. Built on Vite and React 18, it communicates exclusively with the NestJS backend over cookie-authenticated REST calls, and every page is protected by a permission-checking higher-order component before it mounts.
+
+## Tech Stack
+
+<CardGroup cols={2}>
+  <Card title="Vite + React 18" icon="bolt">
+    Hot-module replacement in development; optimised production bundle via `npm run build`. No Create-React-App dependency — Vite handles the build pipeline.
+  </Card>
+  <Card title="shadcn/ui + Tailwind CSS" icon="palette">
+    Component library built on Radix UI primitives with utility-class styling. Every dialog, table, and form sheet uses these components.
+  </Card>
+  <Card title="TanStack Query v5" icon="database">
+    Server-state management for all API calls. Cache keys are colocated with fetcher functions in `config/apis.ts`. Infinite queries power paginated member and booking lists.
+  </Card>
+  <Card title="React Router v6" icon="map">
+    `BrowserRouter` with nested `<Route element={<Layout />}>` for the shell, a root redirect component, and a public `/auth` route outside the shell.
+  </Card>
+</CardGroup>
+
+## Permission Architecture
+
+All access control is enforced client-side by the `withPermissions` higher-order component defined in `src/App.tsx`. On each render it calls `GET /api/auth/user-who` (cached by TanStack Query under the key `["currentUser"]`) to retrieve the current user's `role` and `permissions` array.
+
+```typescript
+function withPermissions(Component: React.ComponentType, allowedRoles: string[] = []) {
+  return function PermissionWrapper() {
+    const { data: currentUser, isLoading } = useQuery({ queryKey: ["currentUser"], queryFn: userWho });
+
+    if (!currentUser) return <Navigate to="/auth" replace />;          // not authenticated
+    if (userRole === "super_admin") return <Component />;              // SUPER_ADMIN bypass
+    if (!canAccessPermission(permissions, requiredPermission))
+      return <Navigate to="/permission-denied" replace />;             // insufficient permissions
+
+    return <Component />;
+  };
+}
+```
+
+<Note>
+  `SUPER_ADMIN` users bypass all module-level permission checks and are redirected to `/dashboard` on login. `ADMIN` users are directed to the first route their `permissions` array grants read access to.
+</Note>
+
+### How the Route-to-Permission Map Works
+
+A static `ROUTE_TO_PERMISSION_MAP` object maps each route path to a `ModuleName` string (e.g. `"/members"` → `"Members"`). On every navigation the wrapper looks up the current pathname, then calls `canReadModule(permissions, requiredPermission)`. If no mapping exists for the pathname the user is redirected to `/permission-denied`.
+
+```typescript
+const ROUTE_TO_PERMISSION_MAP: Record<string, ModuleName> = {
+  "/dashboard":             "Dashboard",
+  "/members":               "Members",
+  "/accounts":              "Accounts",
+  "/bookings/rooms":        "Room Bookings",
+  "/bookings/halls":        "Hall Bookings",
+  "/bookings/lawns":        "Lawn Bookings",
+  "/bookings/photoshoot":   "Photoshoot Bookings",
+  "/contents":              "Contents",
+  "/messing":               "Messing",
+  "/feedback":              "Feedback",
+  // ... full map in src/App.tsx
+};
+```
+
+## Route Map
+
+The table below lists every protected route registered in the React Router configuration. All routes inside `<Layout />` require authentication; unauthenticated visits are redirected to `/auth`.
+
+<Tabs>
+  <Tab title="Core Modules">
+    | Path | Page Component | Permission Module |
+    |------|---------------|-------------------|
+    | `/dashboard` | `Dashboard` | Dashboard |
+    | `/members` | `Members` | Members |
+    | `/accounts` | `Accounts` | Accounts |
+    | `/search` | `Search` | Search |
+    | `/calendar` | `Calendar` | Calendar |
+    | `/notifications` | `Notifications` | Notifications |
+    | `/contents` | `Content` | Contents |
+    | `/messing` | `Messing` | Messing |
+    | `/feedback` | `Feedback` | Feedback |
+  </Tab>
+  <Tab title="Rooms">
+    | Path | Page Component | Permission Module |
+    |------|---------------|-------------------|
+    | `/rooms/types` | `RoomTypes` | Room Types |
+    | `/rooms` | `Rooms` | Rooms |
+    | `/bookings/rooms` | `RoomBookings` | Room Bookings |
+    | `/reports/rooms` | `RoomReports` | Room Reports |
+  </Tab>
+  <Tab title="Halls, Lawns & More">
+    | Path | Page Component | Permission Module |
+    |------|---------------|-------------------|
+    | `/halls` | `Halls` | Halls |
+    | `/bookings/halls` | `HallBookings` | Hall Bookings |
+    | `/reports/halls` | `HallReports` | Hall Reports |
+    | `/lawns/categories` | `LawnCategories` | Lawn Categories |
+    | `/lawns` | `Lawns` | Lawns |
+    | `/bookings/lawns` | `LawnBookings` | Lawn Bookings |
+    | `/photoshoot` | `Photoshoot` | Photoshoot |
+    | `/bookings/photoshoot` | `PhotoshootBookings` | Photoshoot Bookings |
+    | `/reports/photoshoot` | `Photoshoot Reports` | Photoshoot Reports |
+    | `/sports` | `Sports` | Sports |
+    | `/affiliated-clubs` | `AffiliatedClubs` | Affiliated Clubs |
+  </Tab>
+  <Tab title="Admin">
+    | Path | Page Component | Permission Module |
+    |------|---------------|-------------------|
+    | `/admins` | `Admins` | Admins |
+    | `/admin-reservations` | `AdminReservations` | Admin Reservations |
+    | `/bookings` | `Bookings` | Bookings |
+    | `/activity-notifications` | `ActivityNotifications` | (auth-only) |
+  </Tab>
+</Tabs>
+
+<Info>
+  `/reports` redirects automatically to `/reports/rooms`. The `/activity-notifications` route uses `withAuthOnly` instead of `withPermissions` — any authenticated admin can access it regardless of module permissions.
+</Info>
+
+## Public Routes
+
+Two routes are accessible without authentication and live outside the `<Layout />` shell:
+
+| Path | Component | Purpose |
+|------|-----------|---------|
+| `/auth` | `AuthPage` | Admin login form |
+| `/permission-denied` | `PermissionDenied` | Shown on insufficient module access |
+
+Two test routes (`test/booking/room/member` and `test/affiliated/request`) are also public but intended for development use only.
+
+## Global Request Configuration
+
+Every API call made by the portal uses the following defaults, defined at the top of `config/apis.ts`:
+
+```typescript
+const base_url = "https://admin.peshawarservicesclub.com/api";
+
+// All requests include:
+// - withCredentials: true      → sends httpOnly auth cookies
+// - "Client-Type": "web"       → triggers cookie-based auth on the backend
+```
+
+<Warning>
+  The `Client-Type: web` header is required on all requests. Without it the backend may return a bearer token instead of setting cookies, breaking the portal's auth flow.
+</Warning>

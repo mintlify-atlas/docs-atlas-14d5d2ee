@@ -1,47 +1,231 @@
 ---
-title: "Quickstart"
-description: "Begin with a guide on the fastest path to a successful outcome"
+title: "Run PSC ERP Locally: Full Stack Quickstart"
+sidebarTitle: "Quickstart"
+description: "Clone the repo, configure environment variables, and boot both the NestJS backend and the React admin portal on your machine in a few commands."
 ---
 
-Describe how someone begins using your product. What is the first thing they need to do? Are there any prerequisites?
+This guide walks you through running the complete PSC ERP stack — backend API and admin portal — on your local machine. There is no root-level package manager workspace, so you will install dependencies and start each application independently from its own directory. The entire process takes less than ten minutes on a machine with Node.js 20 and a local MySQL instance already available.
 
-A quickstart should take someone from zero to using your product. They'll get a quick win and a sense of what they can accomplish.
+<Note>
+  Both apps are completely independent. You can start them in any order, but the admin portal will show login errors until the backend is reachable. Start the backend first.
+</Note>
 
 ## Prerequisites
 
-Before you begin, you must have:
+Before you begin, ensure the following are installed and available:
 
-- Requirement one (for example, Node.js 18+, a free account, an API key)
-- Requirement two (for example, a compatible device, a compatible browser, a compatible operating system)
+- **Node.js 20** (the Dockerfiles pin to `node:20-slim`)
+- **MySQL** — a local instance with a database created and a user with full privileges on it
+- **Git**
 
-## Get started
+---
+
+## Backend Setup
 
 <Steps>
-  <Step title="Install">
-    Describe how to install your product or sign up.
+  <Step title="Clone the repository">
+    Clone the monorepo and move into the backend directory. There is no workspace root to install from.
 
     ```bash
-    npm install your-package
+    git clone <repository-url> psc
+    cd psc/psc-backend
     ```
   </Step>
-  <Step title="Configure">
-    Describe any setup or configuration needed before first use.
+
+  <Step title="Configure environment variables">
+    The backend reads all secrets from a `.env` file in `psc-backend/`. The file is tracked in git and pre-populated with defaults — **review and update every value before first run**. The full set of variables the application reads is:
 
     ```bash
-    your-cli init
+    # psc-backend/.env
+
+    # ── Database ──────────────────────────────────────────────────────────────
+    DATABASE_URL="mysql://USER:PASSWORD@localhost:3306/psc_db"
+
+    # ── App ───────────────────────────────────────────────────────────────────
+    PORT=3000
+    NODE_ENV=development
+
+    # ── JWT ───────────────────────────────────────────────────────────────────
+    JWT_ACCESS_SECRET=your_access_secret_here
+    JWT_REFRESH_SECRET=your_refresh_secret_here
+
+    # ── Cloudinary (media uploads) ────────────────────────────────────────────
+    CLOUD_NAME=your_cloudinary_cloud_name
+    CLOUDINARY_API_KEY=your_cloudinary_api_key
+    CLOUDINARY_API_SECRET=your_cloudinary_api_secret
+
+    # ── KuickPay (payment gateway) ────────────────────────────────────────────
+    KUICKPAY_USERNAME=your_kuickpay_username
+    KUICKPAY_PASSWORD=your_kuickpay_password
+    KUICKPAY_PREFIX=25430
+
+    # ── Nodemailer (transactional email) ──────────────────────────────────────
+    NODEMAILER_HOST=smtp.example.com
+    NODEMAILER_PORT=587
+    NODEMAILER_USER=your_email@example.com
+    NODEMAILER_PASS=your_email_password
+    ```
+
+    <Warning>
+      `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` must be long, random strings. Never reuse secrets between environments.
+    </Warning>
+
+    <Info>
+      **Firebase push notifications** are configured via a bundled service-account JSON file at `src/config/notifications-psc-firebase-adminsdk-fbsvc-07ba64e18c.json`, imported directly in `src/notification/firebase.provider.ts`. No environment variable points to this file — it is loaded at compile time. Ensure the file is present before building.
+    </Info>
+  </Step>
+
+  <Step title="Install dependencies">
+    ```bash
+    npm install
     ```
   </Step>
-  <Step title="Run it">
-    Show the first thing a user does to see it working.
+
+  <Step title="Generate the Prisma client">
+    Prisma generates a type-safe database client from `prisma/schema.prisma`. This step is **required** after every `npm install` and after any schema change.
 
     ```bash
-    your-cli start
+    npx prisma generate
+    ```
+  </Step>
+
+  <Step title="Apply database migrations">
+    For local development, use `migrate dev` to create the database schema and record migration history:
+
+    ```bash
+    npx prisma migrate dev
+    ```
+
+    <Note>
+      In production/Docker, the container entrypoint runs `npx prisma migrate deploy` automatically — you never run this manually against a production database.
+    </Note>
+  </Step>
+
+  <Step title="Start the development server">
+    ```bash
+    npm run start:dev
+    ```
+
+    The backend starts with file-watching enabled. You should see NestJS bootstrap output and the line:
+
+    ```
+    Application is running on: http://0.0.0.0:3000
+    ```
+
+    Verify the API is live:
+
+    ```bash
+    curl http://localhost:3000/api/auth/user-who
+    # → 401 Unauthorized  (expected — no session cookie yet)
     ```
   </Step>
 </Steps>
 
-<Tip>
-  Give people a way to get help. This could be a link to a support page, a chat with a customer support agent, or a forum for your product.
+---
 
-  Example: Need help? Reach out to us at [support@yourcompany.com](mailto:support@yourcompany.com).
-</Tip>
+## Admin Portal Setup
+
+<Steps>
+  <Step title="Open a new terminal and navigate to the portal">
+    ```bash
+    cd psc/admin-portal
+    ```
+  </Step>
+
+  <Step title="Point the portal at your local backend">
+    All API calls in the portal are centralised in `admin-portal/config/apis.ts`. By default, `base_url` is set to the **production** API:
+
+    ```typescript
+    // admin-portal/config/apis.ts (current default)
+    // const base_url = "http://localhost:3000/api";   ← commented out
+    const base_url = "https://admin.peshawarservicesclub.com/api";
+    ```
+
+    To develop against your local backend, **swap the comments**:
+
+    ```typescript
+    // admin-portal/config/apis.ts (local dev)
+    const base_url = "http://localhost:3000/api";
+    // const base_url = "https://admin.peshawarservicesclub.com/api";
+    ```
+
+    <Warning>
+      Do not commit this change. The production URL should always be restored before merging to the main branch.
+    </Warning>
+  </Step>
+
+  <Step title="Install dependencies">
+    ```bash
+    npm install
+    ```
+  </Step>
+
+  <Step title="Start the Vite development server">
+    ```bash
+    npm run dev
+    ```
+
+    Vite will print the local URL:
+
+    ```
+    VITE v5.x.x  ready in xxx ms
+
+    ➜  Local:   http://localhost:5173/
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Verify the Full Stack
+
+Once both servers are running, open [http://localhost:5173](http://localhost:5173) in your browser. You should see the PSC ERP login screen.
+
+<Tabs>
+  <Tab title="Backend health">
+    ```bash
+    curl -i http://localhost:3000/api/auth/user-who \
+      -H "Client-Type: web"
+    # HTTP/1.1 401 Unauthorized
+    ```
+
+    A `401` response confirms the backend is up and the `/api` global prefix is active. A `404` or connection-refused error means the server hasn't started yet.
+  </Tab>
+  <Tab title="Login flow">
+    POST to the admin login endpoint with valid credentials:
+
+    ```bash
+    curl -i -X POST http://localhost:3000/api/auth/login/admin \
+      -H "Content-Type: application/json" \
+      -H "Client-Type: web" \
+      -d '{"email":"admin@psc.com","password":"yourpassword"}'
+    ```
+
+    A successful response sets `access_token` and `refresh_token` cookies and returns the admin profile. These cookies are automatically sent on all subsequent requests from the portal.
+  </Tab>
+</Tabs>
+
+---
+
+## Available Backend Commands
+
+<Accordion title="All backend npm scripts">
+  | Command | Description |
+  |---|---|
+  | `npm run start:dev` | Development server with hot-reload |
+  | `npm run build` | Compile TypeScript → `dist/` |
+  | `npm run start:prod` | Run compiled build (`node dist/src/main.js`) |
+  | `npm run test` | Jest unit tests |
+  | `npm run test:e2e` | E2E tests (`test/jest-e2e.json`) |
+  | `npx prisma generate` | Regenerate Prisma client after schema changes |
+  | `npx prisma migrate dev` | Create and apply a new migration locally |
+  | `npx prisma migrate deploy` | Apply pending migrations (production) |
+</Accordion>
+
+<Accordion title="All admin portal npm scripts">
+  | Command | Description |
+  |---|---|
+  | `npm run dev` | Vite dev server on port 5173 |
+  | `npm run build` | Production build → `dist/` |
+  | `npm run lint` | ESLint |
+</Accordion>

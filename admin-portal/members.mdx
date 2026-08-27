@@ -1,0 +1,260 @@
+---
+title: "Member Management — CRUD, Bulk Import, and Search"
+sidebarTitle: "Members"
+description: "Full reference for managing PSC members: status enum values, key schema fields, paginated listing, create/update/delete operations, bulk CSV import, and FCM token handling."
+---
+
+The Members module is the foundation of the PSC ERP system. Every booking, bill, and feedback record is linked to a `Member` row identified by its `Membership_No`. The admin portal exposes a paginated, filterable list with inline editing, a bulk-import sheet for loading members from CSV, and a search bar that hits a dedicated search endpoint for instant results. All endpoints under `/api/member` require the **Members** module permission (read, create, update, or delete respectively).
+
+## Member Schema
+
+The `Member` model is the central entity in `schema.prisma`. The table below covers the fields most relevant to admin operations.
+
+<Accordion title="Key Member Fields">
+  | Field | Type | Description |
+  |-------|------|-------------|
+  | `Sno` | `Int` (PK) | Auto-increment internal serial number |
+  | `Membership_No` | `String` (unique) | Human-readable membership identifier used across all relations |
+  | `Name` | `String` | Full name of the member |
+  | `Email` | `String?` (unique) | Email for OTP delivery and notifications |
+  | `Contact_No` | `String?` (unique) | Mobile number |
+  | `Actual_Status` | `MemberStatus` | Enum — the authoritative membership classification |
+  | `Status` | `String` | Runtime login status (`"active"` / `"blocked"`) |
+  | `Balance` | `Decimal` | Running financial balance in PKR |
+  | `memberType` | `String` | `"CIVILIAN"` or other force types |
+  | `FCMToken` | `String?` | Firebase Cloud Messaging token for push notifications |
+  | `sessionToken` | `String?` | UUID for single-device session enforcement |
+  | `totalBookings` | `Int` | Aggregate booking count |
+  | `drAmount` / `crAmount` | `Decimal` | Debit and credit totals |
+  | `bookingAmountPaid` / `bookingAmountDue` | `Int` | Booking payment summary |
+  | `lastBookingDate` | `DateTime?` | Timestamp of the most recent booking |
+</Accordion>
+
+## MemberStatus Enum
+
+The `Actual_Status` field uses the `MemberStatus` enum defined in `schema.prisma`. It reflects the official membership classification and affects portal display and mobile app access.
+
+<CardGroup cols={3}>
+  <Card title="REGULAR" icon="circle-check">
+    Active, dues-paying member in good standing.
+  </Card>
+  <Card title="ABSENT" icon="circle-minus">
+    Member is temporarily away (e.g., posted outside Peshawar).
+  </Card>
+  <Card title="CANCELLED" icon="ban">
+    Membership has been administratively cancelled.
+  </Card>
+  <Card title="CLEAR" icon="shield-check">
+    Default status at creation — no outstanding issues.
+  </Card>
+  <Card title="DEFAULTER" icon="triangle-exclamation">
+    Member has unpaid dues or outstanding obligations.
+  </Card>
+  <Card title="DIED" icon="circle-xmark">
+    Deceased member — record retained for audit purposes.
+  </Card>
+  <Card title="HONORARY" icon="star">
+    Honorary membership — typically waived of charges.
+  </Card>
+  <Card title="SUSPENDED" icon="lock">
+    Temporarily suspended — cannot make bookings.
+  </Card>
+  <Card title="TERMINATED" icon="circle-stop">
+    Membership permanently terminated.
+  </Card>
+</CardGroup>
+
+<Note>
+  The `Status` field (`"active"` / `"blocked"`) controls mobile app login independently of `Actual_Status`. A member with `Actual_Status: SUSPENDED` may still have `Status: "active"` until explicitly blocked.
+</Note>
+
+## List Members (Paginated)
+
+**Endpoint:** `GET /api/member/admin/get/members`
+
+Returns a paginated list with optional search and status filters. The portal fetches pages of 50 records at a time using TanStack Query's infinite queries.
+
+**Query Parameters:**
+
+<ParamField query="page" type="number" default="1">
+  Page number (1-indexed).
+</ParamField>
+<ParamField query="limit" type="number" default="50">
+  Records per page.
+</ParamField>
+<ParamField query="search" type="string">
+  Free-text search across `Membership_No`, `Name`, `Email`, and `Contact_No`.
+</ParamField>
+<ParamField query="status" type="string">
+  Filter by `Actual_Status` enum value (e.g. `REGULAR`, `DEFAULTER`).
+</ParamField>
+
+```typescript
+// config/apis.ts
+const res = await axios.get(
+  `https://admin.peshawarservicesclub.com/api/member/admin/get/members?page=1&limit=50`,
+  { withCredentials: true }
+);
+```
+
+**Response (200):**
+
+```json
+{
+  "data": [
+    {
+      "Membership_No": "PSC-001",
+      "Name": "Tariq Mehmood",
+      "Email": "tariq@example.com",
+      "Contact_No": "03001234567",
+      "Actual_Status": "REGULAR",
+      "Status": "active",
+      "Balance": "0.00",
+      "memberType": "CIVILIAN"
+    }
+  ],
+  "total": 1240,
+  "page": 1,
+  "limit": 50
+}
+```
+
+## Search Members
+
+**Endpoint:** `GET /api/member/admin/search?searchFor={query}`
+
+Returns matching members instantly without pagination — intended for autocomplete dropdowns in booking forms and the global search page.
+
+```typescript
+export const searchMembers = async (searchString: string) => {
+  const response = await axios.get(
+    `https://admin.peshawarservicesclub.com/api/member/admin/search?searchFor=${searchString}`,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+## Create Member
+
+**Endpoint:** `POST /api/member/create/member`
+
+Requires **Members — create** permission.
+
+```typescript
+export const createMember = async (data: any) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/member/create/member",
+    data,
+    { withCredentials: true }
+  );
+  return response;
+};
+```
+
+**Request body (representative fields):**
+
+```json
+{
+  "Membership_No": "PSC-1241",
+  "Name": "Ayesha Nawaz",
+  "Email": "ayesha@example.com",
+  "Contact_No": "03119876543",
+  "Actual_Status": "REGULAR",
+  "memberType": "CIVILIAN"
+}
+```
+
+## Update Member
+
+**Endpoint:** `PATCH /api/member/update/member?memberID={Membership_No}`
+
+Requires **Members — update** permission. Accepts any partial subset of `CreateMemberDto` fields.
+
+```typescript
+export const updateMember = async ({ Membership_No, ...updates }) => {
+  const response = await axios.patch(
+    `https://admin.peshawarservicesclub.com/api/member/update/member?memberID=${Membership_No}`,
+    updates.updates,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+## Delete Member
+
+**Endpoint:** `DELETE /api/member/remove/member?memberID={Membership_No}`
+
+Requires **Members — delete** permission. Performs a hard delete — ensure no active bookings or outstanding bills exist before removing a member.
+
+```typescript
+export const deleteMember = async (memberID: string) => {
+  const response = await axios.delete(
+    `https://admin.peshawarservicesclub.com/api/member/remove/member?memberID=${memberID}`,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+## Bulk Import
+
+**Endpoint:** `POST /api/member/create/bulk/members`
+
+Accepts a JSON array of `CreateMemberDto` objects (typically parsed from a CSV file in the portal's import sheet). All records are inserted in a single transaction.
+
+```typescript
+export const createBulkMembers = async (data: CreateMemberDto[]) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/member/create/bulk/members",
+    data,
+    { withCredentials: true }
+  );
+  return response;
+};
+```
+
+**Request body:**
+
+```json
+[
+  { "Membership_No": "PSC-1242", "Name": "Bilal Siddiqui", "Actual_Status": "REGULAR" },
+  { "Membership_No": "PSC-1243", "Name": "Sara Akhtar",    "Actual_Status": "CLEAR"   }
+]
+```
+
+<Tip>
+  The import sheet in the portal parses CSV rows into the JSON array format before calling this endpoint. Duplicate `Membership_No` or `Email` values will cause the entire batch to fail — validate your spreadsheet before uploading.
+</Tip>
+
+## FCM Token Update
+
+**Endpoint:** `PATCH /api/member/fcm-token`
+
+Used by the mobile application (not the admin portal) to register or rotate a member's Firebase Cloud Messaging token. The backend silently rotates the token on `user-who` calls if the JWT's `fcmToken` query param differs from the stored value.
+
+```typescript
+// Mobile-only — called by the React Native app
+await axios.patch(
+  "https://admin.peshawarservicesclub.com/api/member/fcm-token",
+  { fcmToken: "new-firebase-token" },
+  { withCredentials: true }
+);
+```
+
+<Info>
+  FCM token rotation does **not** invalidate a member's session. Only a new login from a different device (which overwrites `sessionToken`) triggers forced logout.
+</Info>
+
+## All Member Endpoints Summary
+
+| Method | Path | Permission | Purpose |
+|--------|------|-----------|---------|
+| `GET` | `/member/admin/get/members` | Members — read | Paginated list with search/filter |
+| `GET` | `/member/admin/search` | Members — read | Instant search / autocomplete |
+| `POST` | `/member/create/member` | Members — create | Create single member |
+| `POST` | `/member/create/bulk/members` | Members — create | Bulk import |
+| `PATCH` | `/member/update/member` | Members — update | Update member fields |
+| `DELETE` | `/member/remove/member` | Members — delete | Hard delete |
+| `PATCH` | `/member/fcm-token` | JWT only | Update FCM push token (mobile) |

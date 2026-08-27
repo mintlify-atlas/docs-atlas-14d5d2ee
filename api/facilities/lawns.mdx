@@ -1,0 +1,465 @@
+---
+title: "Lawns & Lawn Categories API — PSC ERP Facility Endpoints"
+sidebarTitle: "Lawns"
+description: "Manage lawn categories with images, individual lawns with guest capacity bands and tiered pricing, out-of-order periods, admin reservations, and availability calendar queries."
+---
+
+The Lawns module organises outdoor event spaces through a two-tier hierarchy: **Lawn Categories** (groupings with images and display ordering) and **Lawns** (individual spaces with capacity limits, pricing, and status). Like halls, lawns support the `BookingOpt` time-slot enum for morning, evening, night, and day-long event bookings.
+
+<Info>
+  Lawn Category operations require the `Lawn Categories` module permission. Lawn CRUD and reservations require the `Lawns` module permission. The lawn calendar and availability endpoints require the `Lawn Bookings` module permission. Read-only listing endpoints only require a valid JWT.
+</Info>
+
+---
+
+## Lawn Category Endpoints
+
+Lawn categories group outdoor spaces and carry an image gallery for display in the member-facing app. Images are stored as a JSON array on the `LawnCategory` record.
+
+### Get All Lawn Categories
+
+Returns all lawn categories with their images and ordering. Requires any valid JWT.
+
+```
+GET /api/lawn/get/lawn/categories
+```
+
+<ResponseField name="id" type="number">Category ID.</ResponseField>
+<ResponseField name="category" type="string">Category display name.</ResponseField>
+<ResponseField name="order" type="number">Display ordering index.</ResponseField>
+<ResponseField name="images" type="string[]">JSON array of image URLs.</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/lawn/get/lawn/categories \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Get Lawn Names by Category
+
+Returns the names of all lawns belonging to a given category ID. Requires any valid JWT.
+
+```
+GET /api/lawn/get/lawn/categories/names?catId={catId}
+```
+
+<ParamField query="catId" type="string" required>
+  ID of the lawn category to list lawns for.
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/lawn/get/lawn/categories/names?catId=1" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Create Lawn Category
+
+<Note>
+  Requires `Lawn Categories` module permission with `create` action.
+</Note>
+
+Accepts `multipart/form-data`. Up to 5 images can be uploaded via the `files` field.
+
+```
+POST /api/lawn/create/lawn/category
+```
+
+<ParamField body="category" type="string" required>
+  Display name for the category (e.g. `"Garden Lawns"`, `"Pool-side Terrace"`).
+</ParamField>
+
+<ParamField body="order" type="number" required>
+  Integer display order.
+</ParamField>
+
+<ParamField body="files" type="file[]">
+  Up to 5 image files (`multipart/form-data` field: `files`).
+</ParamField>
+
+<ParamField body="existingimgs" type="string[]">
+  Existing image URLs to retain (typically empty on create).
+</ParamField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/lawn/create/lawn/category \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "category=Garden Lawns" \
+  -F "order=1" \
+  -F "files=@/path/to/lawn-category.jpg"
+```
+
+---
+
+### Update Lawn Category
+
+<Note>
+  Requires `Lawn Categories` module permission with `update` action.
+</Note>
+
+Accepts `multipart/form-data`. Include `id` in the body. Pass `existingimgs` to retain previously uploaded images.
+
+```
+PATCH /api/lawn/update/lawn/category
+```
+
+<ParamField body="id" type="string" required>
+  Numeric ID of the category to update.
+</ParamField>
+
+<ParamField body="category" type="string">Updated category name.</ParamField>
+<ParamField body="order" type="number">Updated display order.</ParamField>
+<ParamField body="existingimgs" type="string[]">URLs of images to keep.</ParamField>
+<ParamField body="files" type="file[]">New image files to append.</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/lawn/update/lawn/category \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -F "id=1" \
+  -F "category=Premium Garden Lawns" \
+  -F "order=1" \
+  -F "existingimgs=https://cdn.psc.com/lawns/garden1.jpg"
+```
+
+---
+
+### Delete Lawn Category
+
+<Note>
+  Requires `Lawn Categories` module permission with `delete` action.
+</Note>
+
+```
+DELETE /api/lawn/delete/lawn/category?catID={catID}
+```
+
+<ParamField query="catID" type="string" required>
+  Numeric ID of the lawn category to delete.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/lawn/delete/lawn/category?catID=2" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Lawn Endpoints
+
+Lawns are the individual outdoor event spaces. They carry guest capacity bounds, tiered pricing, and can be temporarily taken out of service via out-of-order periods.
+
+### Get All Lawns
+
+Returns all lawn records with their category, pricing, capacity, and out-of-order data. Requires any valid JWT.
+
+```
+GET /api/lawn/get/lawns
+```
+
+<ResponseField name="id" type="number">Lawn ID.</ResponseField>
+<ResponseField name="lawnCategoryId" type="number">Parent category ID.</ResponseField>
+<ResponseField name="description" type="string">Optional description.</ResponseField>
+<ResponseField name="minGuests" type="number">Minimum guest count for booking.</ResponseField>
+<ResponseField name="maxGuests" type="number">Maximum guest count for booking.</ResponseField>
+<ResponseField name="memberCharges" type="string">Member event rate (decimal string).</ResponseField>
+<ResponseField name="guestCharges" type="string">Guest event rate (decimal string).</ResponseField>
+<ResponseField name="corporateCharges" type="string">Corporate event rate (decimal string).</ResponseField>
+<ResponseField name="order" type="number">Display ordering index.</ResponseField>
+<ResponseField name="isActive" type="boolean">Whether the lawn accepts bookings.</ResponseField>
+<ResponseField name="isOutOfService" type="boolean">Whether currently out of service.</ResponseField>
+<ResponseField name="outOfOrders" type="LawnOutOfOrderDto[]">Scheduled out-of-order periods.</ResponseField>
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/lawn/get/lawns \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Get Available Lawns by Category
+
+Returns available lawns for a given category ID. Mirrors the `get/lawn/categories/names` response. Requires any valid JWT.
+
+```
+GET /api/lawn/get/lawns/available?catId={catId}
+```
+
+<ParamField query="catId" type="string" required>
+  Category ID to filter available lawns by.
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/lawn/get/lawns/available?catId=1" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Get Calendar Lawns
+
+<Note>
+  Requires `Lawn Bookings` module permission with `read` action.
+</Note>
+
+Returns all lawns with their full booking/reservation detail, formatted for calendar rendering in the admin portal.
+
+```
+GET /api/lawn/get/lawns/calendar
+```
+
+```bash title="cURL Example"
+curl https://admin.peshawarservicesclub.com/api/lawn/get/lawns/calendar \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+### Create Lawn
+
+<Note>
+  Requires `Lawns` module permission with `create` action.
+</Note>
+
+```
+POST /api/lawn/create/lawn
+```
+
+<ParamField body="lawnCategoryId" type="string" required>
+  ID of the parent lawn category.
+</ParamField>
+
+<ParamField body="minGuests" type="string" required>
+  Minimum guest count (non-negative integer string).
+</ParamField>
+
+<ParamField body="maxGuests" type="string" required>
+  Maximum guest count (non-negative integer string).
+</ParamField>
+
+<ParamField body="memberCharges" type="string" required>
+  Member pricing — non-negative decimal string.
+</ParamField>
+
+<ParamField body="guestCharges" type="string" required>
+  Guest pricing — non-negative decimal string.
+</ParamField>
+
+<ParamField body="corporateCharges" type="string" required>
+  Corporate pricing — non-negative decimal string.
+</ParamField>
+
+<ParamField body="order" type="string" required>
+  Display order integer as string.
+</ParamField>
+
+<ParamField body="isActive" type="boolean | string" required>
+  Whether the lawn is open for booking.
+</ParamField>
+
+<ParamField body="description" type="string">
+  Optional descriptive text.
+</ParamField>
+
+<ParamField body="isOutOfService" type="boolean">
+  Mark as out of service immediately on creation.
+</ParamField>
+
+<ParamField body="outOfOrders" type="LawnOutOfOrderDto[]">
+  Initial out-of-order periods. Each item requires `reason`, `startDate`, and `endDate`.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X POST https://admin.peshawarservicesclub.com/api/lawn/create/lawn \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "lawnCategoryId": "1",
+    "minGuests": "50",
+    "maxGuests": "300",
+    "memberCharges": "80000.00",
+    "guestCharges": "120000.00",
+    "corporateCharges": "150000.00",
+    "order": "1",
+    "isActive": true,
+    "description": "Main garden lawn with stage area"
+  }'
+```
+
+---
+
+### Update Lawn
+
+<Note>
+  Requires `Lawns` module permission with `update` action.
+</Note>
+
+Partially updates a lawn. Include `id` in the body.
+
+```
+PATCH /api/lawn/update/lawn
+```
+
+<ParamField body="id" type="string" required>
+  ID of the lawn to update.
+</ParamField>
+
+All other fields from [Create Lawn](#create-lawn) are accepted and optional.
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/lawn/update/lawn \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "id": "1",
+    "memberCharges": "90000.00",
+    "isActive": false,
+    "outOfOrders": [
+      { "reason": "Resurfacing", "startDate": "2025-06-01", "endDate": "2025-06-15" }
+    ]
+  }'
+```
+
+---
+
+### Delete Lawn
+
+<Note>
+  Requires `Lawns` module permission with `delete` action.
+</Note>
+
+```
+DELETE /api/lawn/delete/lawn?id={id}
+```
+
+<ParamField query="id" type="string" required>
+  Numeric ID of the lawn to delete.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X DELETE "https://admin.peshawarservicesclub.com/api/lawn/delete/lawn?id=3" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Lawn Reservations
+
+### Reserve / Unreserve Lawns
+
+<Note>
+  Requires `Lawns` module permission with `update` action.
+</Note>
+
+Blocks one or more lawns for a specific time slot and date range. Uses the `BookingOpt` enum for `timeSlot`.
+
+```
+PATCH /api/lawn/reserve/lawns
+```
+
+<ParamField body="lawnIds" type="number[]" required>
+  Array of numeric lawn IDs to reserve or release.
+</ParamField>
+
+<ParamField body="reserve" type="boolean" required>
+  `true` to reserve, `false` to release.
+</ParamField>
+
+<ParamField body="timeSlot" type="string" required>
+  One of `MORNING`, `EVENING`, `NIGHT`, or `DAY`.
+</ParamField>
+
+<ParamField body="reserveFrom" type="string">
+  Start date in `YYYY-MM-DD` format.
+</ParamField>
+
+<ParamField body="reserveTo" type="string">
+  End date in `YYYY-MM-DD` format.
+</ParamField>
+
+<ParamField body="remarks" type="string">
+  Internal reservation notes.
+</ParamField>
+
+```bash title="cURL Example"
+curl -X PATCH https://admin.peshawarservicesclub.com/api/lawn/reserve/lawns \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>" \
+  -d '{
+    "lawnIds": [1, 2],
+    "reserve": true,
+    "timeSlot": "EVENING",
+    "reserveFrom": "2025-07-04",
+    "reserveTo": "2025-07-04",
+    "remarks": "Independence Day function"
+  }'
+```
+
+---
+
+## Lawn Date Statuses
+
+Returns per-date availability and booking status for lawns in the given date range. Requires any valid JWT.
+
+```
+GET /api/lawn/date-statuses?from={from}&to={to}&lawnIds={ids}
+```
+
+<ParamField query="from" type="string" required>
+  Range start date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="to" type="string" required>
+  Range end date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="lawnIds" type="string">
+  Comma-separated lawn IDs. Omit to include all lawns.
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/lawn/date-statuses?from=2025-07-01&to=2025-07-31&lawnIds=1,2,3" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Lawn Logs
+
+Returns the booking and reservation history for a specific lawn over a date range.
+
+```
+GET /api/lawn/logs?lawnId={lawnId}&from={from}&to={to}
+```
+
+<ParamField query="lawnId" type="string" required>
+  Numeric ID of the lawn.
+</ParamField>
+
+<ParamField query="from" type="string" required>
+  Start date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField query="to" type="string" required>
+  End date (`YYYY-MM-DD`).
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/lawn/logs?lawnId=1&from=2025-01-01&to=2025-06-30" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```

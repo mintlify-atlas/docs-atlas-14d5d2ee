@@ -1,0 +1,414 @@
+---
+title: "Content, Messing Menu, and Feedback Management"
+sidebarTitle: "Content"
+description: "Manage all member-facing content including events, announcements, club rules, about us, history, promotional ads, the messing menu hierarchy, and the member feedback workflow."
+---
+
+The Content, Messing, and Feedback modules let admin staff control everything members see in the PSC mobile app — from upcoming events and club announcements to the full messing menu and structured feedback routing. The **Contents** and **Messing** modules are protected by their respective module permissions; the **Feedback** module has separate read and write permissions for status updates and remark additions.
+
+## Content Module
+
+All content types are served from the `/api/content` controller. Most write operations require the **Contents** module permission; read endpoints are publicly accessible for the mobile app.
+
+<CardGroup cols={2}>
+  <Card title="Events" icon="calendar">
+    Time-bounded club events with up to 5 images (`multipart/form-data`). Fields: `title`, `startDate`, `endDate`, `time`, `venue`, `description`.
+  </Card>
+  <Card title="Announcements" icon="megaphone">
+    Text-only notice board entries. Fields: `title`, `description`, `date`, `isActive`.
+  </Card>
+  <Card title="Club Rules" icon="book">
+    Rich-text (LongText) rule documents typed by facility: `CLUB`, `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`. The booking flow reads facility-specific rules before confirmation.
+  </Card>
+  <Card title="About Us" icon="circle-info">
+    Single upsert record (`clubInfo` rich text). Calling `POST /api/content/about-us` creates or replaces the existing entry.
+  </Card>
+  <Card title="Club History" icon="clock-rotate-left">
+    Timeline entries each with a `description` and optional `image` upload.
+  </Card>
+  <Card title="Promotional Ads" icon="rectangle-ad">
+    Banner images (`image` upload required) with optional `title`, `description`, and `isActive` toggle.
+  </Card>
+  <Card title="Contact Us" icon="phone">
+    Categorised contact entries (e.g. `"Info Desk"`, `"Event Booking"`) with `phoneNumbers` JSON array, `time`, and optional `email`. Upserted by `category` unique key.
+  </Card>
+</CardGroup>
+
+### Events CRUD
+
+**Endpoints:**
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `POST` | `/content/events` | `multipart/form-data`; up to 5 images via `FilesInterceptor` |
+| `GET` | `/content/events` | Public — no auth required |
+| `PUT` | `/content/events/:id` | `multipart/form-data`; replaces images |
+| `DELETE` | `/content/events/:id` | Requires Contents — delete |
+
+```typescript
+// Create an event
+export const createEvent = async (data: FormData) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/content/events",
+    data,
+    { withCredentials: true, headers: { "Content-Type": "multipart/form-data" } }
+  );
+  return response.data;
+};
+
+// Update an event
+export const updateEvent = async ({ id, data }: { id: number; data: FormData }) => {
+  const response = await axios.put(
+    `https://admin.peshawarservicesclub.com/api/content/events/${id}`,
+    data,
+    { withCredentials: true, headers: { "Content-Type": "multipart/form-data" } }
+  );
+  return response.data;
+};
+```
+
+### Club Rules
+
+Rules are typed by facility so the mobile app can show the correct ruleset in each booking flow.
+
+```typescript
+// Create a rule
+export const createRule = async (data: any) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/content/rules",
+    { ...data, type: data.type || "CLUB" },
+    { withCredentials: true }
+  );
+  return response.data;
+};
+
+// Get rules by type
+export const getRules = async (type?: string) => {
+  const url = type
+    ? `https://admin.peshawarservicesclub.com/api/content/rules?type=${type}`
+    : `https://admin.peshawarservicesclub.com/api/content/rules`;
+  const response = await axios.get(url, { withCredentials: true });
+  return response.data;
+};
+```
+
+**Rule `type` values:** `CLUB` · `ROOM` · `HALL` · `LAWN` · `PHOTOSHOOT`
+
+### About Us & Contact Us (Upsert Pattern)
+
+Both `About Us` and `Contact Us` use a POST-based upsert: calling `POST` creates the record if it does not exist, or updates it if it does (identified by a unique key).
+
+```typescript
+// Upsert About Us
+export const upsertAboutUs = async (data: { clubInfo: string }) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/content/about-us",
+    data,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+
+// Upsert Contact Us entry
+export const upsertContactUs = async (data: {
+  category: string;
+  phoneNumbers: string[];
+  time: string;
+  email?: string;
+}) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/content/contact-us",
+    data,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+---
+
+## Messing Module
+
+The messing module manages the club's dining menu exposed to members via the mobile app. The data is organised in a three-level hierarchy controlled entirely through the admin portal.
+
+```
+MessingCategory  (e.g. "Breakfast", "Lunch", "Dinner")
+    └── MessingSubCategory  (e.g. "Hot Beverages", "Main Course")
+            └── MessingItem  (e.g. "Green Tea — Rs. 80")
+```
+
+All three levels are protected by `@ModuleAccess(MODULES.MESSING)` at the controller class level, and all write operations additionally require `JwtAccGuard`.
+
+### Category Operations
+
+**Endpoints:**
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `POST` | `/messing/category` | `multipart/form-data`; up to 5 images |
+| `GET` | `/messing/category` | Returns all categories |
+| `GET` | `/messing/category/:id` | Single category by ID |
+| `PATCH` | `/messing/category/:id` | Update; pass `imagesToDelete` array in body to remove images |
+| `DELETE` | `/messing/category/:id` | Cascades to subcategories and items |
+
+```typescript
+export const createMessingCategory = async (data: FormData) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/messing/category",
+    data,
+    { withCredentials: true, headers: { "Content-Type": "multipart/form-data" } }
+  );
+  return response.data;
+};
+```
+
+**Request body fields:** `category` (name), `order` (display order integer), `files[]` (images).
+
+### Sub-Category Operations
+
+Sub-categories belong to a parent `MessingCategory` via `messingCategoryId`.
+
+**Endpoints:**
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `POST` | `/messing/subcategory` | JSON body |
+| `GET` | `/messing/subcategory/category/:categoryId` | All sub-categories for a category |
+| `GET` | `/messing/subcategory/:id` | Single sub-category |
+| `PATCH` | `/messing/subcategory/:id` | Partial update |
+| `DELETE` | `/messing/subcategory/:id` | Cascades to items |
+
+```typescript
+export const createMessingSubCategory = async (data: {
+  name: string;
+  messingCategoryId: number;
+  order?: number;
+}) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/messing/subcategory",
+    data,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+### Item Operations
+
+Items are the leaf nodes of the menu hierarchy. Each item has a `name`, `description`, `price`, and `order` field.
+
+**Endpoints:**
+
+| Method | Path | Notes |
+|--------|------|-------|
+| `POST` | `/messing/item` | JSON body; numeric coercion applied by controller |
+| `GET` | `/messing/item/subcategory/:subCategoryId` | All items for a sub-category |
+| `GET` | `/messing/item/:id` | Single item |
+| `PATCH` | `/messing/item/:id` | Partial update |
+| `DELETE` | `/messing/item/:id` | Hard delete |
+
+```typescript
+export const createMessingItem = async (data: {
+  name: string;
+  messingSubCategoryId: number;
+  description?: string;
+  price: number;
+  order?: number;
+}) => {
+  const response = await axios.post(
+    "https://admin.peshawarservicesclub.com/api/messing/item",
+    data,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+<Tip>
+  The controller automatically coerces `messingSubCategoryId`, `price`, and `order` to numbers before passing them to the service. You may send them as strings from a form without issues.
+</Tip>
+
+---
+
+## Feedback Module
+
+Members submit feedback through the mobile app. The admin portal provides tools to categorise, track, and respond to each submission.
+
+### Data Model
+
+```
+Feedback
+  ├── memberNo          (FK → Member.Membership_No)
+  ├── categoryId        (FK → FeedbackCategory)
+  ├── subCategoryId     (FK → FeedbackSubCategory)
+  ├── otherSubCategory  (free-text override)
+  ├── subject
+  ├── message
+  ├── status            (FeedbackStatus enum)
+  └── remarks[]         (FeedbackRemark — admin notes)
+```
+
+### FeedbackStatus Lifecycle
+
+```
+PENDING ──▶ IN_PROCESS ──▶ COMPLETED
+```
+
+Admins update the status via `PATCH /api/feedback/:id/status`.
+
+```typescript
+export const updateFeedbackStatus = async (id: number, status: string) => {
+  const response = await axios.patch(
+    `https://admin.peshawarservicesclub.com/api/feedback/${id}/status`,
+    { status },
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+### Adding Admin Remarks
+
+Admins can attach multiple remarks to a feedback record, creating an audit trail of responses.
+
+**Endpoint:** `POST /api/feedback/:id/remark`
+
+Requires **Feedback — update** action permission.
+
+```typescript
+export const addFeedbackRemark = async (
+  id: number,
+  data: { remark: string; adminName: string }
+) => {
+  const response = await axios.post(
+    `https://admin.peshawarservicesclub.com/api/feedback/${id}/remark`,
+    data,
+    { withCredentials: true }
+  );
+  return response.data;
+};
+```
+
+### Categories and Sub-Categories
+
+The admin portal lets staff define the taxonomy for incoming feedback, making it easier to route and report on recurring issues.
+
+<Tabs>
+  <Tab title="Categories">
+    | Method | Path | Purpose |
+    |--------|------|---------|
+    | `GET` | `/feedback/categories` | List all categories |
+    | `POST` | `/feedback/categories` | Create — `{ name: string }` |
+    | `DELETE` | `/feedback/categories/:id` | Delete |
+
+    ```typescript
+    export const createFeedbackCategory = async (data: { name: string }) => {
+      const response = await axios.post(
+        "https://admin.peshawarservicesclub.com/api/feedback/categories",
+        data,
+        { withCredentials: true }
+      );
+      return response.data;
+    };
+    ```
+  </Tab>
+  <Tab title="Sub-Categories">
+    | Method | Path | Purpose |
+    |--------|------|---------|
+    | `GET` | `/feedback/subcategories` | List all sub-categories |
+    | `POST` | `/feedback/subcategories` | Create — `{ name: string }` |
+    | `DELETE` | `/feedback/subcategories/:id` | Delete |
+
+    ```typescript
+    export const createFeedbackSubCategory = async (data: { name: string }) => {
+      const response = await axios.post(
+        "https://admin.peshawarservicesclub.com/api/feedback/subcategories",
+        data,
+        { withCredentials: true }
+      );
+      return response.data;
+    };
+    ```
+  </Tab>
+  <Tab title="Assignment">
+    After a feedback submission arrives, admins can assign or re-assign categories and sub-categories.
+
+    ```typescript
+    // Assign category
+    export const assignFeedbackCategory = async (id: number, categoryId: number | null) => {
+      const response = await axios.patch(
+        `https://admin.peshawarservicesclub.com/api/feedback/${id}/category`,
+        { categoryId },
+        { withCredentials: true }
+      );
+      return response.data;
+    };
+
+    // Assign sub-category
+    export const assignFeedbackSubCategory = async (
+      id: number,
+      subCategoryId: number | null,
+      otherSubCategory?: string
+    ) => {
+      const response = await axios.patch(
+        `https://admin.peshawarservicesclub.com/api/feedback/${id}/subcategory`,
+        { subCategoryId, otherSubCategory },
+        { withCredentials: true }
+      );
+      return response.data;
+    };
+    ```
+
+    Pass `null` for `categoryId` or `subCategoryId` to clear the assignment.
+  </Tab>
+</Tabs>
+
+### Combined Categories Endpoint
+
+The mobile app and the portal feedback form use a single endpoint that returns both categories and sub-categories in one call:
+
+**Endpoint:** `GET /api/feedback/categories-subcategories`
+
+```json
+{
+  "categories":    [{ "id": 1, "name": "Facilities" }, { "id": 2, "name": "Food" }],
+  "subCategories": [{ "id": 1, "name": "Swimming Pool" }, { "id": 2, "name": "Messing Hall" }]
+}
+```
+
+## Content & Feedback Endpoint Summary
+
+<Accordion title="Content Endpoints">
+  | Method | Path | Auth | Purpose |
+  |--------|------|------|---------|
+  | `POST` / `GET` / `PUT` / `DELETE` | `/content/events(/:id)` | Contents | Events CRUD |
+  | `POST` / `GET` / `PUT` / `DELETE` | `/content/rules(/:id)` | Contents / Public | Club rules CRUD |
+  | `POST` / `GET` / `PUT` / `DELETE` | `/content/announcements(/:id)` | Contents / Public | Announcements CRUD |
+  | `POST` / `GET` | `/content/about-us` | Contents / Public | About us upsert/get |
+  | `POST` / `GET` / `PUT` / `DELETE` | `/content/history(/:id)` | Contents / Public | Club history CRUD |
+  | `POST` / `GET` / `PUT` / `DELETE` | `/content/ads(/:id)` | Contents / Public | Promotional ads CRUD |
+  | `POST` / `GET` / `DELETE` | `/content/contact-us(/:id)` | Contents | Contact info CRUD |
+</Accordion>
+
+<Accordion title="Messing Endpoints">
+  | Method | Path | Auth | Purpose |
+  |--------|------|------|---------|
+  | `POST` / `GET` / `PATCH` / `DELETE` | `/messing/category(/:id)` | Messing | Category CRUD |
+  | `POST` / `GET` / `PATCH` / `DELETE` | `/messing/subcategory(/:id)` | Messing | Sub-category CRUD |
+  | `GET` | `/messing/subcategory/category/:categoryId` | Messing | Sub-categories by category |
+  | `POST` / `GET` / `PATCH` / `DELETE` | `/messing/item(/:id)` | Messing | Item CRUD |
+  | `GET` | `/messing/item/subcategory/:subCategoryId` | Messing | Items by sub-category |
+</Accordion>
+
+<Accordion title="Feedback Endpoints">
+  | Method | Path | Auth | Purpose |
+  |--------|------|------|---------|
+  | `GET` | `/feedback` | Feedback — read | List all feedback |
+  | `PATCH` | `/feedback/:id/status` | Feedback — update | Update status |
+  | `POST` | `/feedback/:id/remark` | Feedback — update | Add admin remark |
+  | `PATCH` | `/feedback/:id/category` | Feedback — update | Assign category |
+  | `PATCH` | `/feedback/:id/subcategory` | Feedback — update | Assign sub-category |
+  | `GET` / `POST` / `DELETE` | `/feedback/categories(/:id)` | Feedback / JWT | Category management |
+  | `GET` / `POST` / `DELETE` | `/feedback/subcategories(/:id)` | Feedback / JWT | Sub-category management |
+  | `GET` | `/feedback/categories-subcategories` | JWT | Combined taxonomy |
+</Accordion>
