@@ -1,7 +1,7 @@
 ---
 title: "Affiliated Clubs API — Management and Room Bookings"
 sidebarTitle: "Affiliated Clubs"
-description: "Manage affiliated club records and images, handle member affiliation requests, create room bookings on behalf of visiting clubs, and query booking statistics."
+description: "Manage affiliated club records, handle member affiliation requests, create room bookings for visiting club members, and view booking statistics."
 ---
 
 The affiliation module lets PSC manage its network of affiliated clubs. It covers three operational areas: club CRUD (with image upload), member affiliation requests (submitted via the mobile app), and room bookings made for visiting affiliated-club members. All endpoints sit behind the `AFFILIATED_CLUBS` permission module — except the member request submission endpoint, which uses standard JWT cookie auth and infers the requester from the token.

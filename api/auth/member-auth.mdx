@@ -1,13 +1,13 @@
 ---
-title: "Member Authentication API — OTP Login & Sessions"
+title: "Member Authentication API — PSC ERP OTP Login Reference"
 sidebarTitle: "Member Auth"
-description: "OTP-based email authentication for PSC club members, covering the full send→verify flow, single-device session enforcement, and FCM token rotation."
+description: "OTP-based email authentication for PSC club members, covering the full send→verify flow, single-device session enforcement, and FCM token silent rotation."
 ---
 
 Club members authenticate using a two-step OTP flow rather than a password. A member requests a one-time PIN to their registered email address, then exchanges that PIN (together with their `memberID` and optional FCM push token) for a session. The server issues the same dual-cookie JWT pair used by admin sessions — `access_token` (12 hours) and `refresh_token` (30 days) — for web clients, or a bare JSON token pair for mobile clients. Because each login regenerates a `sessionToken` UUID stored in the database, the system enforces **single-device sessions** automatically: logging in on a second device silently invalidates the first.
 
 <Info>
-  **Base URL** — `https://admin.peshawarservicesclub.com/api` (production) or `http://localhost:3000/api` (local dev). Set `Client-Type: web` for cookie-based sessions (admin portal / web) or `Client-Type: mobile` to receive tokens in the JSON body instead.
+  **Base URL** — `https://admin.peshawarservicesclub.com/api` (production) or `http://localhost:3000/api` (local dev). Set `Client-Type: web` for cookie-based sessions or `Client-Type: mobile` to receive tokens in the JSON body instead.
 </Info>
 
 ---
@@ -25,7 +25,7 @@ The complete member login sequence requires exactly two HTTP requests.
   <Step title="Verify the OTP and log in">
     `POST /api/auth/login/member` with `{ "memberID": "M-0001", "otp": "7834", "fcmToken": "..." }`.
 
-    The server matches the OTP, checks it has not expired, generates a fresh `sessionToken` UUID (invalidating any previous session), stores the `fcmToken` and `sessionToken` in the database, and issues JWTs.
+    The server matches the OTP, checks it has not expired, generates a fresh `sessionToken` UUID (invalidating any previous session on another device), stores the `fcmToken` and `sessionToken` in the database, and issues JWTs.
   </Step>
   <Step title="Use the session">
     Include the cookies (web) or `Authorization: Bearer <access_token>` header (mobile) on every subsequent request. Call `GET /api/auth/user-who` to hydrate the client session context.
@@ -44,7 +44,7 @@ Sends a 4-digit OTP to the member's registered email. The OTP is valid for **1 h
   **Rate limit:** 3 requests per 60 seconds, keyed on the `memberID` in the request body. Exceeding the limit returns `429 Too Many Requests` with the message `Too many attempts on /api/auth/sendOTP/member. Please try again after 60 seconds.`
 </Warning>
 
-**Blocked member check:** If the member's `Status` field equals `"blocked"`, the server immediately throws `401 Unauthorized` with the message `Your Account Status is <Actual_Status> -- Please contact PSC for queries`. The `Actual_Status` field holds the human-readable status label stored in the database (`MemberStatus` enum).
+**Blocked member check:** If the member's `Status` field equals `"blocked"`, the server immediately throws `401 Unauthorized` with the message `Your Account Status is <Actual_Status> -- Please contact PSC for queries`. The `Actual_Status` field holds the human-readable status label stored in the database.
 
 **Request body**
 
@@ -107,12 +107,12 @@ Validates the OTP and authenticates the member. On success the server:
 1. Verifies the OTP matches the value stored against the `memberID`.
 2. Checks `otpExpiry` — if the current time is past the expiry a `406 Not Acceptable` error is returned.
 3. Generates a new `sessionToken` UUID via `crypto.randomUUID()`.
-4. Persists `FCMToken`, `sessionToken` to the `member` row and clears `otp` / `otpExpiry`.
+4. Persists `FCMToken` and `sessionToken` to the `member` row and clears `otp` / `otpExpiry`.
 5. Signs an `access_token` (12 h) and a `refresh_token` (30 d) containing `{ id: Membership_No, name, email, status, FCMToken, sessionToken }`.
 6. Delivers the tokens as httpOnly cookies (web) or JSON body (mobile).
 
 <Warning>
-  **Rate limit:** 5 requests per 60 seconds, keyed on the `memberID` field. This limit is separate from the `sendOTP` limit so that brute-force OTP guessing is throttled independently.
+  **Rate limit:** 5 requests per 60 seconds, keyed on the `memberID` field. This limit is independent of the `sendOTP` limit so that brute-force OTP guessing is throttled separately.
 </Warning>
 
 **Request body**
@@ -199,11 +199,11 @@ The `Client-Type` request header controls how tokens are delivered throughout th
 
 | `Client-Type` value | Token delivery | Cookie behaviour |
 |---|---|---|
-| `web` (default) | Tokens written as `httpOnly` cookies | `secure: true` in production, `sameSite: strict` (admin) / `sameSite: true` (member) |
+| `web` (default) | Tokens written as `httpOnly` cookies | `secure: true` in production, `SameSite=Strict` |
 | `mobile` | Tokens returned in the JSON response body | No cookies set or cleared |
 
 <Tip>
-  The admin portal (`admin-portal/config/apis.ts`) always sends `Client-Type: web` and `withCredentials: true`. Mobile apps should send `Client-Type: mobile` and store the returned tokens in secure on-device storage, then attach `Authorization: Bearer <access_token>` to subsequent requests.
+  The admin portal always sends `Client-Type: web` and `withCredentials: true`. Mobile apps should send `Client-Type: mobile` and store the returned tokens in secure on-device storage, then attach `Authorization: Bearer <access_token>` to subsequent requests.
 </Tip>
 
 ---
@@ -216,17 +216,16 @@ PSC ERP enforces a **one active session per member** policy using a `sessionToke
 
 2. **On every `GET /api/auth/user-who` call** — the server reads `sessionToken` from the JWT and fetches the current value from the database via `checkActive()`. If the two values differ, the session is rejected.
 
-3. **Second device login** — when the member logs in on a new device, step 1 overwrites `member.sessionToken` in the database. The first device's JWT still contains the old `sessionToken`, so its next `userWho` call will return:
+3. **Second device login** — when the member logs in on a new device, step 1 overwrites `member.sessionToken` in the database. The first device's JWT still contains the old `sessionToken`, so its next `userWho` call will return a `403` with the body:
 
 ```json Session expired error
 {
-  "statusCode": 403,
   "error": "SESSION_EXPIRED",
   "message": "Your account has been logged in from another device."
 }
 ```
 
-The mobile app should intercept this specific `error: "SESSION_EXPIRED"` response and redirect the user to the login screen.
+The mobile app should intercept this specific `error: "SESSION_EXPIRED"` response on HTTP `403` and redirect the user to the login screen.
 
 ```ts TypeScript — handling SESSION_EXPIRED in an Axios interceptor
 axios.interceptors.response.use(
@@ -286,16 +285,16 @@ const { data } = await axios.get(
 
 ## Member Status Rules
 
-The `member.Status` string field (distinct from `member.Actual_Status`, which is a `MemberStatus` enum) controls whether a member can log in:
+The `member.Status` string field controls whether a member can log in or pass session checks:
 
 | `Status` value | `sendOTP` | `login/member` | `user-who` |
 |---|---|---|---|
 | `"active"` | ✅ Allowed | ✅ Allowed | ✅ Allowed |
-| `"deactivated"` | ✅ Allowed | ✅ Allowed | ✅ Allowed (checkActive matches both) |
-| `"blocked"` | ❌ `401 Unauthorized` | ❌ OTP won't exist (was never sent) | ❌ `403 Forbidden` (checkActive returns null) |
+| `"deactivated"` | ✅ Allowed | ✅ Allowed | ✅ Allowed (`checkActive` matches both) |
+| `"blocked"` | ❌ `401 Unauthorized` | ❌ OTP was never sent | ❌ `403 Forbidden` (`checkActive` returns null) |
 
 <Note>
-  The `checkActive()` query used by `user-who` matches `Status IN ('active', 'deactivated')`. A blocked member who somehow holds a valid JWT from before they were blocked will be rejected on the first `userWho` call after the status change.
+  The `checkActive()` query matches `Status IN ('active', 'deactivated')`. A blocked member who somehow holds a valid JWT from before they were blocked will be rejected on the first `user-who` call after the status change.
 </Note>
 
 ---
@@ -375,7 +374,7 @@ The `member.Status` string field (distinct from `member.Actual_Status`, which is
 |---|---|---|
 | `400 Bad Request` | `sendOTP` | `memberID` not found in database |
 | `401 Unauthorized` | `sendOTP` | Member `Status` equals `"blocked"` |
-| `403 Forbidden` | `user-who` | Member not active (checkActive returns null) |
+| `403 Forbidden` | `user-who` | Member not active (`checkActive` returns null) |
 | `403 Forbidden` | `user-who` | `SESSION_EXPIRED` — JWT `sessionToken` differs from database value |
 | `406 Not Acceptable` | `login/member` | OTP does not match the stored value |
 | `406 Not Acceptable` | `login/member` | OTP has expired (past the 1-hour `otpExpiry`) |

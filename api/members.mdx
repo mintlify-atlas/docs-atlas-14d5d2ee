@@ -1,7 +1,7 @@
 ---
-title: "Member Management API — PSC ERP REST Endpoints"
+title: "Member Management API — PSC ERP Club Members Guide"
 sidebarTitle: "Members"
-description: "Create, update, search, and retrieve PSC club members. Covers bulk import, status filtering, FCM token management, and member-facing notification endpoints."
+description: "Full CRUD for PSC club members: create, bulk import, update, delete, search, paginated listing, FCM token updates, and member notification endpoints."
 ---
 
 The Members module is the foundation of PSC ERP — every booking, subscription, and notification ties back to a member record. Admin users with the **Members** module permission can perform full CRUD operations, while authenticated members can read their own profile and notifications via the same base path.
@@ -283,6 +283,70 @@ GET /api/member/search/members?searchFor={query}
 
 ```bash title="cURL Example"
 curl "https://admin.peshawarservicesclub.com/api/member/search/members?searchFor=Ahmed" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Admin Search Members
+
+<Note>
+  Requires `Members` module permission with `read` action.
+</Note>
+
+Alternative search endpoint scoped to admin-portal flows. Functionally identical to [Search Members](#search-members) but served from a dedicated route for permission-isolated admin UI consumers.
+
+```
+GET /api/member/admin/search?searchFor={query}
+```
+
+### Query Parameters
+
+<ParamField query="searchFor" type="string" required>
+  The search string to match against member name, `Membership_No`, and email.
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/member/admin/search?searchFor=Khan" \
+  -H "Client-Type: web" \
+  --cookie "access_token=<token>"
+```
+
+---
+
+## Admin List Members (Paginated)
+
+<Note>
+  Requires `Members` module permission with `read` action.
+</Note>
+
+Alternative paginated listing endpoint scoped to admin-portal flows. Supports the same query parameters as [List Members](#list-members-paginated) and returns the same response shape, but is served from a dedicated route for permission-isolated admin UI consumers.
+
+```
+GET /api/member/admin/get/members
+```
+
+### Query Parameters
+
+<ParamField query="page" type="number" default="1">
+  Page number for pagination.
+</ParamField>
+
+<ParamField query="limit" type="number" default="50">
+  Number of records per page.
+</ParamField>
+
+<ParamField query="search" type="string">
+  Full-text search against `Name`, `Membership_No`, or `Email`.
+</ParamField>
+
+<ParamField query="status" type="string">
+  Filter by `Actual_Status` enum value (e.g. `CLEAR`, `DEFAULTER`).
+</ParamField>
+
+```bash title="cURL Example"
+curl "https://admin.peshawarservicesclub.com/api/member/admin/get/members?page=1&limit=25&status=REGULAR" \
   -H "Client-Type: web" \
   --cookie "access_token=<token>"
 ```

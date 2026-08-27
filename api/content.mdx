@@ -1,5 +1,5 @@
 ---
-title: "Content & Messing Management API — PSC ERP CMS"
+title: "Content & Messing Management API — PSC ERP Club CMS"
 sidebarTitle: "Content"
 description: "Manage club events, announcements, rules, About Us, club history, promotional ads, contact details, and the full messing menu hierarchy."
 ---
@@ -7,7 +7,7 @@ description: "Manage club events, announcements, rules, About Us, club history, 
 The Content API is the club's built-in CMS, covering every piece of content displayed to members in the mobile app and on the club's public-facing pages. It is divided into two subsystems: **Content** (events, announcements, club rules, About Us, club history, promotional ads, and contact details) and **Messing** (the three-level food menu: category → subcategory → item). Image uploads for events, ads, and history entries are handled via Cloudinary; the API accepts `multipart/form-data` for those endpoints.
 
 <Note>
-  All write endpoints under `/api/content` require the **Contents** module permission. Read endpoints (`GET`) are public and require no authentication. All endpoints under `/api/messing` require the **Messing** module permission and a valid JWT via `JwtAccGuard`.
+  All write endpoints under `/api/content` require the **Contents** module permission (`MODULES.CONTENTS`). Most read (`GET`) endpoints for events, rules, announcements, About Us, history, and ads are public and require no authentication. The `GET /api/content/contact-us` endpoint and all Contact Us write endpoints also require the **Contents** module permission. All endpoints under `/api/messing` require the **Messing** module permission (which enforces JWT authentication via `JwtAccGuard` internally).
 </Note>
 
 ---
@@ -389,12 +389,12 @@ The Content API is the club's built-in CMS, covering every piece of content disp
 
     ### Get Contact Us Entries
 
+    Returns all contact entries ordered by `category` alphabetically. Unlike other content GET endpoints, this endpoint requires the **Contents** module read permission.
+
     ```http
     GET /api/content/contact-us
     Client-Type: web
     ```
-
-    Returns all contact entries ordered by `category` alphabetically.
 
     ```json
     [

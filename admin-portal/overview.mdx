@@ -1,5 +1,5 @@
 ---
-title: "PSC ERP Admin Portal — Architecture and Route Map"
+title: "PSC ERP Admin Portal — Architecture and Route Map Guide"
 sidebarTitle: "Overview"
 description: "Explore the Vite + React 18 admin portal's tech stack, all protected routes, and the withPermissions HOC that enforces granular role-based access control."
 ---
@@ -52,17 +52,34 @@ A static `ROUTE_TO_PERMISSION_MAP` object maps each route path to a `ModuleName`
 
 ```typescript
 const ROUTE_TO_PERMISSION_MAP: Record<string, ModuleName> = {
-  "/dashboard":             "Dashboard",
-  "/members":               "Members",
-  "/accounts":              "Accounts",
-  "/bookings/rooms":        "Room Bookings",
-  "/bookings/halls":        "Hall Bookings",
-  "/bookings/lawns":        "Lawn Bookings",
-  "/bookings/photoshoot":   "Photoshoot Bookings",
-  "/contents":              "Contents",
-  "/messing":               "Messing",
-  "/feedback":              "Feedback",
-  // ... full map in src/App.tsx
+  "/":                       "Dashboard",
+  "/dashboard":              "Dashboard",
+  "/members":                "Members",
+  "/accounts":               "Accounts",
+  "/admins":                 "Admins",
+  "/admin-reservations":     "Admin Reservations",
+  "/rooms/types":            "Room Types",
+  "/rooms":                  "Rooms",
+  "/bookings/rooms":         "Room Bookings",
+  "/halls":                  "Halls",
+  "/bookings/halls":         "Hall Bookings",
+  "/lawns/categories":       "Lawn Categories",
+  "/lawns":                  "Lawns",
+  "/bookings/lawns":         "Lawn Bookings",
+  "/photoshoot":             "Photoshoot",
+  "/bookings/photoshoot":    "Photoshoot Bookings",
+  "/sports":                 "Sports",
+  "/affiliated-clubs":       "Affiliated Clubs",
+  "/notifications":          "Notifications",
+  "/calendar":               "Calendar",
+  "/contents":               "Contents",
+  "/bookings":               "Bookings",
+  "/messing":                "Messing",
+  "/feedback":               "Feedback",
+  "/search":                 "Search",
+  "/reports/rooms":          "Room Reports",
+  "/reports/halls":          "Hall Reports",
+  "/reports/photoshoot":     "Photoshoot Reports",
 };
 ```
 
@@ -103,7 +120,7 @@ The table below lists every protected route registered in the React Router confi
     | `/bookings/lawns` | `LawnBookings` | Lawn Bookings |
     | `/photoshoot` | `Photoshoot` | Photoshoot |
     | `/bookings/photoshoot` | `PhotoshootBookings` | Photoshoot Bookings |
-    | `/reports/photoshoot` | `Photoshoot Reports` | Photoshoot Reports |
+    | `/reports/photoshoot` | `PhotoshootReports` | Photoshoot Reports |
     | `/sports` | `Sports` | Sports |
     | `/affiliated-clubs` | `AffiliatedClubs` | Affiliated Clubs |
   </Tab>

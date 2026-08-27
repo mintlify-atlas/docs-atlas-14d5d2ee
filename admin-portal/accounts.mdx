@@ -1,7 +1,7 @@
 ---
 title: "Accounts Module — Bills, Vouchers, and Payment History"
 sidebarTitle: "Accounts"
-description: "Manage member monthly bills via CSV/Excel upload, inspect PaymentVoucher lifecycle states, understand VoucherType classifications, and confirm KuickPay transactions."
+description: "Upload monthly bills, retrieve per-member bill history, manage PaymentVoucher lifecycle, understand VoucherType values, and confirm KuickPay transactions."
 ---
 
 The Accounts module consolidates all financial operations for club members — monthly statement upload, per-member bill retrieval, payment voucher management, and the history of bill payments including KuickPay online transactions. All admin-facing endpoints under `/api/accounts` and `/api/payment` require the **Accounts** module permission, enforced by the `@ModuleAccess(MODULES.ACCOUNTS)` decorator on each controller method.
@@ -87,6 +87,20 @@ export const getMonthlyBill = async (membershipNo, month?, year?) => {
   );
   return response.data;
 };
+```
+
+### Admin — Get Latest Bill for a Member
+
+**Endpoint:** `GET /api/accounts/admin/latest-bill?membershipNo={no}`
+
+Returns the single most recent bill record for the specified member — useful for displaying the current outstanding balance.
+
+```typescript
+const response = await axios.get(
+  `https://admin.peshawarservicesclub.com/api/accounts/admin/latest-bill?membershipNo=${membershipNo}`,
+  { withCredentials: true }
+);
+return response.data;
 ```
 
 ### Admin — List All Bills for a Period
@@ -265,8 +279,10 @@ Admins can view KuickPay-originated vouchers in the member's voucher history —
 | Method | Path | Permission | Purpose |
 |--------|------|-----------|---------|
 | `POST` | `/accounts/upload-bills` | Accounts — create | Upload monthly bill CSV |
-| `GET` | `/accounts/admin/bills` | Accounts — read | Get bills for a member |
-| `GET` | `/accounts/admin/latest-bill` | Accounts — read | Get most recent bill |
+| `GET` | `/accounts/bills` | JWT (member self) | Get own bills |
+| `GET` | `/accounts/admin/bills` | Accounts — read | Get bills for a specific member |
+| `GET` | `/accounts/latest-bill` | JWT (member self) | Get own most recent bill |
+| `GET` | `/accounts/admin/latest-bill` | Accounts — read | Get most recent bill for a member |
 | `GET` | `/accounts/list-bills` | Accounts — read | List all bills for a period |
 | `GET` | `/payment/admin/member-vouchers` | Accounts — read | All vouchers for a member |
 | `GET` | `/payment/admin/bill-payment-history/{no}` | Accounts — read | Bill payment history |

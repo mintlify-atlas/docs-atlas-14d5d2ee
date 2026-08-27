@@ -1,7 +1,7 @@
 ---
-title: "Admin Management API — PSC ERP Auth Endpoints"
+title: "Admin Management API — PSC ERP Admin Accounts Guide"
 sidebarTitle: "Admins"
-description: "Manage admin accounts, roles, and granular module permissions. All admin CRUD lives under /api/auth/. Covers the v2 permission matrix format and reservation history."
+description: "Admin account CRUD under /api/auth/: create, update, delete admins, assign v2 module permissions, and query facility reservation history by admin."
 ---
 
 Admin management in PSC ERP is handled under the `/api/auth/` controller alongside authentication. This co-location keeps credential lifecycle and identity operations in one place. Only a `SUPER_ADMIN` or an `ADMIN` with the **Admins** module permission can create, update, or remove admin accounts.

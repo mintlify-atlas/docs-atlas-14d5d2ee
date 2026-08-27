@@ -237,8 +237,7 @@ The following example shows how to connect to the real-time gateway from a brows
     ```javascript Admin portal connection
     import { io } from 'socket.io-client';
 
-    const socket = io('https://admin.peshawarservicesclub.com', {
-      namespace: '/realtime',  // or set the path in the URL directly
+    const socket = io('https://admin.peshawarservicesclub.com/realtime', {
       withCredentials: true,   // sends the access_token cookie
     });
 

@@ -40,7 +40,7 @@ The backend exposes a dedicated NestJS module for every business domain register
     Financial accounts module that generates PDF bills, served as static files from the `/bills/` prefix.
   </Card>
   <Card title="Notifications" icon="bell">
-    Push notifications via Firebase Cloud Messaging, in-app activity notifications, and a mailer module for transactional emails.
+    Push notifications via Firebase Cloud Messaging, in-app activity notifications (`ActivityNotificationsModule`), and a mailer module for transactional emails.
   </Card>
   <Card title="Dashboard" icon="chart-bar">
     Aggregated KPI endpoints that power the portal's home screen — booking counts, revenue summaries, and occupancy rates.
@@ -56,6 +56,9 @@ The backend exposes a dedicated NestJS module for every business domain register
   </Card>
   <Card title="Messing" icon="utensils">
     Mess/dining management — menu configuration, orders, and meal tracking for club residents.
+  </Card>
+  <Card title="Affiliation" icon="building">
+    Affiliated-club management — tracks relationships between Peshawar Services Club and partner clubs, used in member bookings and billing.
   </Card>
   <Card title="Feedback" icon="message-circle">
     Member feedback collection, admin review workflow, and sentiment tracking.

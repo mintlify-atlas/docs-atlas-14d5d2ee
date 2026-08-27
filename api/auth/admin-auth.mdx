@@ -1,7 +1,7 @@
 ---
-title: "Admin Authentication API — PSC ERP Reference"
+title: "Admin Authentication API — PSC ERP Portal Reference"
 sidebarTitle: "Admin Auth"
-description: "Cookie-based JWT login, token refresh, session inspection, and full admin lifecycle management for the PSC ERP admin portal."
+description: "Cookie-based JWT login, token refresh, session inspection, and full admin lifecycle management for the PSC ERP portal. Covers all 10 auth endpoints."
 ---
 
 The admin authentication system protects every management function in the PSC ERP admin portal. It uses a dual-token strategy — a short-lived `access_token` (12 hours) and a long-lived `refresh_token` (30 days) — delivered as `httpOnly` cookies on web clients. Role-based access is enforced through two roles: `SUPER_ADMIN`, which bypasses all permission checks, and `ADMIN`, which is governed by a per-module permission matrix. All requests from the web portal must include `Client-Type: web` and `credentials: include`; omitting these headers causes the server to respond with JSON tokens instead of setting cookies.
@@ -32,17 +32,17 @@ Both cookies are `httpOnly`, `sameSite: strict`, and `secure` in production. The
 Authenticates an admin with email and password. On success the server issues two httpOnly JWT cookies (`access_token`, `refresh_token`) for web clients and returns `{ "message": "Login successful" }`.
 
 <Warning>
-  **Rate limit:** 5 requests per 60 seconds, keyed on the `email` field. Exceeding this limit returns `429 Too Many Requests` with the message `Too many attempts on /api/auth/login/admin. Please try again after 60 seconds.`
+  **Rate limit:** 5 requests per 60 seconds, keyed on the `email` field in the request body. Exceeding this limit returns `429 Too Many Requests` with the message `Too many attempts on /api/auth/login/admin. Please try again after 60 seconds.`
 </Warning>
 
 **Request body**
 
 <ParamField body="email" type="string" required>
-  The admin's registered email address. Must match the pattern enforced by `EMAIL_WITH_MIN_LOCAL_PATTERN` — a valid RFC-5321 address with at least 2 characters in the local part.
+  The admin's registered email address. Must be a valid address with at least 3 characters before the `@` symbol, validated against `EMAIL_WITH_MIN_LOCAL_PATTERN`.
 </ParamField>
 
 <ParamField body="password" type="string" required>
-  The admin's password (minimum 6 characters).
+  The admin's password. Minimum 6 characters.
 </ParamField>
 
 **Responses**
@@ -103,7 +103,7 @@ curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/logout \
 
 ### POST /api/auth/refresh-tokens
 
-Issues a fresh `access_token` and `refresh_token` pair using the `refresh_token` cookie. Requires a valid, non-expired refresh JWT in the cookie (guarded by `JwtRefGuard`).
+Issues a fresh `access_token` and `refresh_token` pair using the `refresh_token` cookie. Requires a valid, non-expired refresh JWT in the cookie (guarded by `JwtRefGuard`). For mobile clients the refresh token must be supplied as `Authorization: Bearer <refresh_token>`.
 
 <Note>
   For web clients the new tokens are written back as httpOnly cookies and the body returns `{ "message": "Login successful" }`. For mobile clients (`Client-Type: mobile`) the tokens are returned in the JSON body.
@@ -139,7 +139,7 @@ curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/refresh-tokens \
 
 Returns the identity and permission matrix of the currently authenticated user. Protected by `JwtAccGuard`. The admin portal calls this on every page load to hydrate the session context.
 
-For **admin/super-admin callers** the server re-fetches the admin record from the database so that any permission changes made since the token was issued are reflected immediately. For **member callers** it also runs a [single-device session check](#single-device-session-enforcement) and silently rotates the FCM token if a `fcmToken` query parameter is provided.
+For **admin/super-admin callers** the server re-fetches the admin record from the database so that any permission changes made since the token was issued are reflected immediately. For **member callers** it also runs a single-device session check and silently rotates the FCM token if a `fcmToken` query parameter is provided.
 
 <ParamField query="fcmToken" type="string">
   Optional. If provided and different from the value stored in the database, the server silently updates the FCM token without invalidating the session. Used by the mobile app on Firebase token rotation.
@@ -159,7 +159,7 @@ For **admin/super-admin callers** the server re-fetches the admin record from th
       Either `"SUPER_ADMIN"` or `"ADMIN"`.
     </ResponseField>
     <ResponseField name="permissions" type="object">
-      A normalized `PermissionMatrix` (`version: 2`) with a `modules` map. Each key is a module name; the value is `{ read, create, update, delete }` booleans.
+      A normalized `PermissionMatrix` (`version: 2`) with a `modules` map. Each key is a module name; the value is `{ read, create, update, delete }` booleans. Always fetched fresh from the database on each call.
     </ResponseField>
   </Tab>
   <Tab title="Member">
@@ -214,14 +214,14 @@ const data = await axios.get(
 ```
 
 <Note>
-  `SUPER_ADMIN` accounts skip all module permission checks — the guard returns `true` immediately after confirming the role. The permissions object is still returned for UI use.
+  `SUPER_ADMIN` accounts skip all module permission checks — the `PermissionsGuard` returns `true` immediately after confirming the role. The permissions object is still returned for UI use.
 </Note>
 
 ---
 
 ## Admin Lifecycle Endpoints
 
-All admin lifecycle endpoints are guarded by `@ModuleAccess(MODULES.ADMINS)`, which chains `JwtAccGuard` → `PermissionsGuard`. `SUPER_ADMIN` passes automatically; `ADMIN` accounts require `create`/`update`/`delete` permission on the **Admins** module respectively.
+All admin lifecycle endpoints are guarded by `@ModuleAccess(MODULES.ADMINS)`, which applies `JwtAccGuard` → `PermissionsGuard` in sequence. `SUPER_ADMIN` passes automatically; `ADMIN` accounts require the corresponding permission action (`create`, `update`, or `delete`) on the **Admins** module. The `PermissionsGuard` infers the required action from the HTTP method: `POST` → `create`, `PATCH` → `update`, `DELETE` → `delete`, `GET` → `read`.
 
 ### POST /api/auth/create/super-admin
 
@@ -238,7 +238,7 @@ Bootstraps the very first `SUPER_ADMIN` account. **No authentication is required
 </ParamField>
 
 <ParamField body="email" type="string" required>
-  Unique email address. Validated against `EMAIL_WITH_MIN_LOCAL_PATTERN`.
+  Unique email address. Must have at least 3 characters before the `@` symbol.
 </ParamField>
 
 <ParamField body="password" type="string" required>
@@ -246,7 +246,7 @@ Bootstraps the very first `SUPER_ADMIN` account. **No authentication is required
 </ParamField>
 
 <ParamField body="role" type="string">
-  Must be `"SUPER_ADMIN"` or `"ADMIN"`. Defaults to `"ADMIN"` if omitted, but this endpoint will always force `role: "SUPER_ADMIN"` in the service layer.
+  Accepted by the DTO (`"SUPER_ADMIN"` or `"ADMIN"`), but the service layer always writes `role: "SUPER_ADMIN"` regardless of the value supplied — this field has no effect on this endpoint.
 </ParamField>
 
 **Responses**
@@ -254,7 +254,7 @@ Bootstraps the very first `SUPER_ADMIN` account. **No authentication is required
 <ResponseField name="id" type="number">Database-assigned primary key.</ResponseField>
 <ResponseField name="name" type="string">Name as provided.</ResponseField>
 <ResponseField name="email" type="string">Email as provided.</ResponseField>
-<ResponseField name="role" type="string">`"SUPER_ADMIN"`</ResponseField>
+<ResponseField name="role" type="string">`"SUPER_ADMIN"` — always.</ResponseField>
 <ResponseField name="createdAt" type="string">ISO 8601 timestamp.</ResponseField>
 
 ```bash cURL
@@ -267,7 +267,7 @@ curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/create/super-adm
 
 ### POST /api/auth/create/admin
 
-Creates a new `ADMIN` (or another `SUPER_ADMIN`) account. Requires an authenticated `SUPER_ADMIN` session. Only a `SUPER_ADMIN` can assign the `SUPER_ADMIN` role or create another `SUPER_ADMIN` — passing `role: "SUPER_ADMIN"` from an `ADMIN` account returns `403 Forbidden`.
+Creates a new `ADMIN` (or another `SUPER_ADMIN`) account. Requires an authenticated session with `create` permission on the **Admins** module. Only a `SUPER_ADMIN` can assign the `SUPER_ADMIN` role — passing `role: "SUPER_ADMIN"` from an `ADMIN` account returns `403 Forbidden`.
 
 **Request body**
 
@@ -301,11 +301,19 @@ Creates a new `ADMIN` (or another `SUPER_ADMIN`) account. Requires an authentica
   ```
 </ParamField>
 
+```bash cURL
+curl -s -X POST https://admin.peshawarservicesclub.com/api/auth/create/admin \
+  -H "Content-Type: application/json" \
+  -H "Client-Type: web" \
+  -b cookies.txt \
+  -d '{"name":"Jane Smith","email":"jane@psc.com","password":"pass123","role":"ADMIN","permissions":{"version":2,"modules":{"Members":{"read":true,"create":false,"update":false,"delete":false}}}}'
+```
+
 ---
 
 ### PATCH /api/auth/update/admin
 
-Updates an existing admin's fields. Pass the target admin's numeric ID as a query parameter.
+Updates an existing admin's fields. Pass the target admin's numeric ID as a query parameter. Requires `update` permission on the **Admins** module.
 
 <ParamField query="adminID" type="number" required>
   Numeric primary key of the admin to update.
@@ -315,10 +323,10 @@ Updates an existing admin's fields. Pass the target admin's numeric ID as a quer
 
 <ParamField body="name" type="string">New display name.</ParamField>
 <ParamField body="email" type="string">New unique email.</ParamField>
-<ParamField body="password" type="string">New password — automatically re-hashed.</ParamField>
+<ParamField body="password" type="string">New password — automatically re-hashed with bcrypt.</ParamField>
 <ParamField body="role" type="string">Role change. Only `SUPER_ADMIN` can escalate to `SUPER_ADMIN`.</ParamField>
 <ParamField body="updates" type="object">
-  Nested object for permission changes. Include a `permissions` key with a valid `PermissionMatrix`. Permissions are only modified when this key is explicitly present.
+  Nested object for permission changes. Include a `permissions` key with a valid `PermissionMatrix`. Permissions are only modified when this key is explicitly present in `updates`.
   ```json
   { "updates": { "permissions": { "version": 2, "modules": { "Members": { "read": true, "create": false, "update": false, "delete": false } } } } }
   ```
@@ -337,14 +345,14 @@ curl -s -X PATCH \
 
 ### DELETE /api/auth/remove/admin
 
-Permanently deletes an admin record. Only a `SUPER_ADMIN` can delete another `SUPER_ADMIN` account.
+Permanently deletes an admin record. Requires `delete` permission on the **Admins** module. Only a `SUPER_ADMIN` can delete another `SUPER_ADMIN` account.
 
 <ParamField query="adminID" type="number" required>
   Numeric primary key of the admin to delete.
 </ParamField>
 
 <Warning>
-  Deletion is permanent — there is no soft-delete. All associated room, hall, lawn, and photoshoot reservations made by this admin will have their `reservedBy` foreign key orphaned unless handled separately.
+  Deletion is permanent — there is no soft-delete. All reservations made by this admin will have their `reservedBy` foreign key orphaned unless handled separately.
 </Warning>
 
 ```bash cURL
@@ -358,7 +366,7 @@ curl -s -X DELETE \
 
 ### GET /api/auth/admins
 
-Returns a list of all admin accounts. Only `id`, `name`, `email`, and `role` are projected — passwords and permissions are excluded.
+Returns a list of all admin accounts. Requires `read` permission on the **Admins** module. Only `id`, `name`, `email`, and `role` are projected — passwords and permissions are excluded from the response.
 
 **Responses**
 
@@ -392,7 +400,7 @@ Guarded by `@ModuleAccess(MODULES.ADMIN_RESERVATIONS)` — requires `read` permi
 </ParamField>
 
 <ParamField query="fromDate" type="string">
-  ISO 8601 start of the date window (e.g. `2025-01-01`). Must be provided together with `toDate`.
+  ISO 8601 start of the date window (e.g. `2025-01-01`). Must be provided together with `toDate` for date filtering to take effect.
 </ParamField>
 
 <ParamField query="toDate" type="string">
@@ -411,7 +419,7 @@ Guarded by `@ModuleAccess(MODULES.ADMIN_RESERVATIONS)` — requires `read` permi
     <ResponseField name="resourceName" type="string">Human-readable name (room number, hall name, etc.).</ResponseField>
     <ResponseField name="startTime" type="string">ISO 8601 reservation start.</ResponseField>
     <ResponseField name="endTime" type="string">ISO 8601 reservation end.</ResponseField>
-    <ResponseField name="timeSlot" type="string">Applicable for halls, lawns, photoshoots.</ResponseField>
+    <ResponseField name="timeSlot" type="string">Applicable for halls, lawns, and photoshoots.</ResponseField>
     <ResponseField name="remarks" type="string | null">Optional admin remarks.</ResponseField>
     <ResponseField name="createdAt" type="string">ISO 8601 record creation timestamp.</ResponseField>
     <ResponseField name="roomTypeId" type="number">Present only for `ROOM` entries.</ResponseField>
@@ -429,7 +437,7 @@ curl -s \
 
 ## Permission Matrix Reference
 
-The `PermissionMatrix` is a versioned JSON object stored in the `admin.permissions` column (`Json?` in Prisma). The server validates it with `isValidPermissionPayload()` before persisting.
+The `PermissionMatrix` is a versioned JSON object stored in the `admin.permissions` column (`Json?` in Prisma). The server validates it with `isValidPermissionPayload()` before persisting. Only action keys that the module supports (per `MODULE_CAPABILITIES`) may be set to `true`; setting an unsupported action to `true` will fail validation and return `400 Bad Request`.
 
 ```json Full permission matrix example
 {

@@ -1,7 +1,7 @@
 ---
-title: "Firebase Cloud Messaging Push Notification Setup"
+title: "Firebase Push Notifications via Admin SDK in PSC ERP"
 sidebarTitle: "Firebase"
-description: "How PSC ERP initializes the Firebase Admin SDK, stores FCM tokens per member, enforces single-device sessions, and delivers push notifications via a file-based queue."
+description: "How PSC ERP initializes Firebase Admin SDK, stores FCM tokens per member, and delivers push notifications through a lightweight file-based queue."
 ---
 
 PSC ERP uses the **Firebase Admin SDK** to send push notifications to members' Android devices. Notifications are triggered by admin broadcasts and by payment confirmation events. Rather than calling Firebase synchronously in request handlers, the backend writes messages to a lightweight file-based queue and drains it on a 10-second cron cycle, ensuring that FCM delivery failures never block the main request path.

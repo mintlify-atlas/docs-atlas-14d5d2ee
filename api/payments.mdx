@@ -54,7 +54,7 @@ enum VoucherType {
 These endpoints are for **member use only** (mobile/web app). Each call generates a `PENDING` payment voucher with a 1-hour expiry and returns the invoice data required by the KuickPay SDK. All invoice endpoints are rate-limited — see individual limits below.
 
 <Note>
-  Invoice generation endpoints use `StatusGuard` in addition to `JwtAccGuard`, so the member's account status must be active (`Status: 'active'`) to proceed.
+  Invoice generation endpoints use `StatusGuard` in addition to `JwtAccGuard`. If the member's account has been deactivated (`Status: 'deactivated'`), the request is rejected with a `400 Bad Request` and the member is directed to contact PSC.
 </Note>
 
 ### Room Invoice

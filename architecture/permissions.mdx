@@ -1,7 +1,7 @@
 ---
 title: "PSC ERP Role-Based Access Control System"
 sidebarTitle: "Permissions"
-description: "How PSC ERP implements RBAC: two roles, 27 permission modules, the PermissionMatrix JSON format, guard execution order, and decorator usage on controller routes."
+description: "How PSC ERP implements RBAC: two roles, 27 modules, the PermissionMatrix v2 JSON format, guard execution order, and decorator usage on controller routes."
 ---
 
 PSC ERP uses a two-tier role-based access control system. Every API route that requires authentication is protected by a chain of two guards — `JwtAccGuard` followed by `PermissionsGuard` — applied together through the `@ModuleAccess()` decorator. The system is intentionally coarse-grained at the role level (`SUPER_ADMIN` bypasses everything) and fine-grained at the action level for `ADMIN` users, who receive an explicit allow-list stored as a JSON column on their `Admin` record.

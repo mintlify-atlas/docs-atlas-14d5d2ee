@@ -1,7 +1,7 @@
 ---
 title: "PSC ERP Database Schema and Data Model"
 sidebarTitle: "Data Model"
-description: "Complete reference for every key Prisma model, enum, and relationship in the PSC ERP MySQL database — from members and admins to bookings, payments, and venues."
+description: "Complete reference for every Prisma model, enum, and relationship in PSC ERP's MySQL database — members, admins, venue bookings, payments, and CMS."
 ---
 
 PSC ERP uses **Prisma ORM** backed by a **MySQL** database. The schema defines all entities for club management: members, admin users, four types of venue bookings, payment vouchers, sports subscriptions, and a full content management system. Every model includes `createdBy` and `updatedBy` audit fields (string references to admin name or `"system"`). All booking models additionally carry a set of `local_sync` fields that the mobile sync API uses to track which records need to be pulled by the native app.
@@ -33,7 +33,7 @@ Enums are defined in Prisma and generated into the TypeScript client. They are u
     | Enum | Values | Used On |
     |---|---|---|
     | `BookingType` | `ROOM`, `HALL`, `LAWN`, `PHOTOSHOOT`, `AFF_ROOM` | `PaymentVoucher.booking_type` |
-    | `BookingOpt` | `MORNING`, `EVENING`, `NIGHT`, `DAY` | Hall, lawn, and photoshoot time slots |
+    | `BookingOpt` | `MORNING`, `EVENING`, `NIGHT`, `DAY` | Hall and lawn booking time slots (`bookingTime` field) |
     | `ChargeType` | `PER_DAY`, `PER_MONTH`, `PER_GAME`, `PER_HOUR` | `SportSubscription.chargeType`, `SportCharge.chargeType` |
   </Tab>
   <Tab title="System">

@@ -64,6 +64,10 @@ Before you begin, ensure the following are installed and available:
     NODEMAILER_PORT=587
     NODEMAILER_USER=your_email@example.com
     NODEMAILER_PASS=your_email_password
+
+    # ── Rate limiting (optional — defaults to 100 admin / 60 member per 60 s) ─
+    API_RATE_LIMIT_ADMIN=100
+    API_RATE_LIMIT_MEMBER=60
     ```
 
     <Warning>
@@ -214,7 +218,7 @@ Once both servers are running, open [http://localhost:5173](http://localhost:517
   |---|---|
   | `npm run start:dev` | Development server with hot-reload |
   | `npm run build` | Compile TypeScript → `dist/` |
-  | `npm run start:prod` | Run compiled build (`node dist/src/main.js`) |
+  | `npm run start:prod` | Run compiled build (`node dist/src/main`) |
   | `npm run test` | Jest unit tests |
   | `npm run test:e2e` | E2E tests (`test/jest-e2e.json`) |
   | `npx prisma generate` | Regenerate Prisma client after schema changes |

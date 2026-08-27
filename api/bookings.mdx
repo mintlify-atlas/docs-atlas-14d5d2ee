@@ -1,7 +1,7 @@
 ---
 title: "Booking Management API — All Facility Types"
 sidebarTitle: "Bookings"
-description: "Create, update, close, and query bookings for guest rooms, halls, lawns, and photoshoots. Supports per-facility search, cancellation workflows, and offline sync."
+description: "Create, update, close, and query bookings for rooms, halls, lawns, and photoshoots. Supports per-facility search, cancellation workflows, and offline sync."
 ---
 
 The booking API is the central operational surface for PSC ERP. Every reservation — whether for a guest room, banquet hall, lawn, or photoshoot studio — flows through this module. All endpoints sit behind JWT cookie authentication (`access_token` httpOnly cookie) and honour the admin role/permission model: `SUPER_ADMIN` bypasses all permission checks, while `ADMIN` users need the matching module permission (`ROOM_BOOKINGS`, `HALL_BOOKINGS`, `LAWN_BOOKINGS`, `PHOTOSHOOT_BOOKINGS`). Member-facing read endpoints are also available via the same auth cookie and enforce ownership automatically.
@@ -78,8 +78,8 @@ All create and update endpoints accept a shared `BookingDto`. The fields you are
   Event type label, e.g. `Wedding`, `Conference` (Halls, Lawns).
 </ParamField>
 
-<ParamField body="bookingTime" type="string">
-  Time slot: `MORNING`, `EVENING`, `NIGHT`, `DAY` (Halls, Lawns).
+<ParamField body="timeSlot" type="string">
+  Time slot for the booking: `MORNING`, `EVENING`, `NIGHT`, `DAY` (Halls, Lawns).
 </ParamField>
 
 <ParamField body="bookingDetails" type="array">
@@ -222,7 +222,7 @@ const res = await fetch('/api/booking/create/booking', {
     bookingDate: '2025-09-10',
     endDate: '2025-09-10',
     eventType: 'Wedding',
-    bookingTime: 'NIGHT',
+    timeSlot: 'NIGHT',
     totalPrice: '80000',
     paymentStatus: 'PAID',
     pricingType: 'member',
@@ -260,7 +260,7 @@ const res = await fetch('/api/booking/create/booking', {
 | `bookingDate` | Yes | Start date of event |
 | `endDate` | Yes | Last date (same as `bookingDate` for single-day) |
 | `eventType` | Yes | Free text, e.g. `Wedding` |
-| `bookingTime` | Yes | `MORNING`, `EVENING`, `NIGHT`, `DAY` |
+| `timeSlot` | Yes | `MORNING`, `EVENING`, `NIGHT`, `DAY` |
 | `bookingDetails` | No | Per-day slot overrides |
 | `numberOfGuests` | No | Approximate guest headcount |
 
@@ -274,7 +274,7 @@ const res = await fetch('/api/booking/create/booking', {
 | `bookingDate` | Yes | Start date |
 | `endDate` | Yes | Last date |
 | `eventType` | No | e.g. `Wedding`, `Birthday` |
-| `bookingTime` | Yes | `MORNING`, `EVENING`, `NIGHT`, `DAY` |
+| `timeSlot` | Yes | `MORNING`, `EVENING`, `NIGHT`, `DAY` |
 | `guestsCount` | No | Numeric string |
 
 </Tab>
@@ -557,13 +557,47 @@ GET /api/booking/member/bookings/all?type=Room
   `Room`, `Hall`, `Lawn`, or `Photoshoot`.
 </ParamField>
 
-### Admin: Get Member Bookings
+### Admin: Get Member Bookings Summary
 
-Available to admins with `ACCOUNTS` or `BOOKINGS` module access.
+Returns a consolidated summary of all active bookings across facility types for a given member. Available to admins with `ACCOUNTS` or `BOOKINGS` module access.
 
 ```http
 GET /api/booking/admin/member/bookings?membershipNo=PSC-1001
 ```
+
+<ParamField query="membershipNo" type="string" required>
+  The member's unique membership number.
+</ParamField>
+
+### Admin: Get Member Bookings by Type
+
+Returns the full list of a member's bookings for a specific facility type. Requires `ACCOUNTS` or `BOOKINGS` module access.
+
+```http
+GET /api/booking/admin/member/bookings/all?type=Room&membership_no=PSC-1001
+```
+
+<ParamField query="type" type="string" required>
+  `Room`, `Hall`, `Lawn`, or `Photoshoot`.
+</ParamField>
+
+<ParamField query="membership_no" type="string" required>
+  The member's unique membership number. Note the query parameter name is `membership_no` (with underscore), not `membershipNo`.
+</ParamField>
+
+---
+
+## Cancel Unpaid Booking (Member)
+
+Cancels a pending, unpaid booking identified by its KuickPay consumer number. Only the member who owns the booking can cancel it; ownership is verified from the JWT token.
+
+```http
+DELETE /api/booking/cancel-unpaid?consumer_number=25430000000101
+```
+
+<ParamField query="consumer_number" type="string" required>
+  The KuickPay consumer number for the voucher associated with the unpaid booking.
+</ParamField>
 
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: "Booking Management — Rooms, Halls, Lawns, and Photoshoot"
 sidebarTitle: "Bookings"
-description: "End-to-end guide to creating, updating, closing, and cancelling bookings across all four PSC facility types, including payment statuses, vouchers, and local-sync APIs."
+description: "Manage PSC bookings across Room, Hall, Lawn, and Photoshoot — PaymentStatus enum, voucher types, cancellation workflow, booking lock, and local-sync APIs."
 ---
 
 The Bookings module is the operational heart of PSC ERP. It handles four distinct facility categories — **Room**, **Hall**, **Lawn**, and **Photoshoot** — each with its own set of database tables, business rules, and lifecycle states. All booking endpoints live under `/api/booking` and enforce per-module permission checks (e.g., "Room Bookings", "Hall Bookings") so that admins only see the facilities they are authorised to manage.

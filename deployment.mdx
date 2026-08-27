@@ -215,11 +215,15 @@ All backend environment variables are read from `psc-backend/.env`, which `docke
   NODEMAILER_PORT=587
   NODEMAILER_USER=<smtp-username>
   NODEMAILER_PASS=<smtp-password>
+
+  # ── Rate limiting (optional — defaults to 100 admin / 60 member per 60 s) ─
+  API_RATE_LIMIT_ADMIN=100
+  API_RATE_LIMIT_MEMBER=60
   ```
 </Accordion>
 
 <Warning>
-  `NODE_ENV=production` activates the `secure: true` flag on the Nodemailer transport (TLS). Ensure your SMTP host supports TLS on the configured port, or the mailer will refuse to connect.
+  The Nodemailer transport is configured with `secure: true` unconditionally, meaning it always requires TLS. Ensure your SMTP host supports TLS on the configured port (`NODEMAILER_PORT`), or the mailer will refuse to connect.
 </Warning>
 
 ---

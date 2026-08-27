@@ -1,7 +1,7 @@
 ---
 title: "Photoshoot Studio API — PSC ERP Facility Endpoints"
 sidebarTitle: "Photoshoot"
-description: "Manage photoshoot studio listings with member and guest pricing, image galleries, scheduled out-of-order periods, admin reservations, and booking activity logs."
+description: "Manage PSC photoshoot studios: create, update, delete, reserve by time slot, schedule out-of-order periods, and retrieve booking activity logs."
 ---
 
 The Photoshoot module manages PSC's photography studio spaces. Each `Photoshoot` record stores member and guest pricing, an image gallery (JSON array), a current booking status, and a list of scheduled out-of-order periods. Studios can be reserved by admins for exclusive use or blocked via out-of-order entries when unavailable.
@@ -24,6 +24,7 @@ GET /api/photoshoot/get/photoShoots
 <ResponseField name="description" type="string">Optional studio description.</ResponseField>
 <ResponseField name="memberCharges" type="string">Per-session member rate (decimal string).</ResponseField>
 <ResponseField name="guestCharges" type="string">Per-session guest rate (decimal string).</ResponseField>
+<ResponseField name="corporateCharges" type="string">Per-session corporate rate (decimal string).</ResponseField>
 <ResponseField name="images" type="string[]">JSON array of studio image URLs (up to 5).</ResponseField>
 <ResponseField name="isActive" type="boolean">Whether the studio accepts bookings.</ResponseField>
 <ResponseField name="isBooked" type="boolean">Whether the studio has an active booking right now.</ResponseField>

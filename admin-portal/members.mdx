@@ -1,7 +1,7 @@
 ---
-title: "Member Management — CRUD, Bulk Import, and Search"
+title: "PSC ERP Member Management — CRUD, Bulk Import, Search"
 sidebarTitle: "Members"
-description: "Full reference for managing PSC members: status enum values, key schema fields, paginated listing, create/update/delete operations, bulk CSV import, and FCM token handling."
+description: "Manage PSC club members: MemberStatus enum, paginated listing, create/update/delete, bulk CSV import, admin search endpoint, and FCM token handling."
 ---
 
 The Members module is the foundation of the PSC ERP system. Every booking, bill, and feedback record is linked to a `Member` row identified by its `Membership_No`. The admin portal exposes a paginated, filterable list with inline editing, a bulk-import sheet for loading members from CSV, and a search bar that hits a dedicated search endpoint for instant results. All endpoints under `/api/member` require the **Members** module permission (read, create, update, or delete respectively).
